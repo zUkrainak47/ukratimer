@@ -678,11 +678,16 @@ class SessionManager extends EventEmitter {
         indexSessionSolve(session, solve, session.solves.length - 1);
         const persistedSolve = cloneSolveForPersistence(solve);
         this._enqueueSolvePersistence(async () => {
+            const expectedNextRevision = session.storageRevision + 1;
             const result = await db.addSolve(persistedSolve);
             if (Number.isFinite(result?.storageRevision)) {
+                if (result.storageRevision !== expectedNextRevision) {
+                    session.storageDiverged = true;
+                    session.storageChunksCanonical = false;
+                }
                 session.storageRevision = result.storageRevision;
             }
-            if (result?.rebuilt && session.isSortedByTimestamp !== false) {
+            if (result?.rebuilt && session.isSortedByTimestamp !== false && !session.storageDiverged) {
                 session.storageChunksCanonical = true;
             }
             return result;
@@ -719,9 +724,17 @@ class SessionManager extends EventEmitter {
         const persistedSolve = cloneSolveForPersistence(solve);
         const solveIndex = location.index;
         this._enqueueSolvePersistence(async () => {
+            const expectedNextRevision = session.storageRevision + 1;
             const result = await db.updateSolve(persistedSolve, { solveIndex });
             if (Number.isFinite(result?.storageRevision)) {
+                if (result.storageRevision !== expectedNextRevision) {
+                    session.storageDiverged = true;
+                    session.storageChunksCanonical = false;
+                }
                 session.storageRevision = result.storageRevision;
+            } else {
+                session.storageDiverged = true;
+                session.storageChunksCanonical = false;
             }
             return result;
         }, {
@@ -745,9 +758,17 @@ class SessionManager extends EventEmitter {
         const persistedSolve = cloneSolveForPersistence(solve);
         const solveIndex = location.index;
         this._enqueueSolvePersistence(async () => {
+            const expectedNextRevision = session.storageRevision + 1;
             const result = await db.updateSolve(persistedSolve, { solveIndex });
             if (Number.isFinite(result?.storageRevision)) {
+                if (result.storageRevision !== expectedNextRevision) {
+                    session.storageDiverged = true;
+                    session.storageChunksCanonical = false;
+                }
                 session.storageRevision = result.storageRevision;
+            } else {
+                session.storageDiverged = true;
+                session.storageChunksCanonical = false;
             }
             return result;
         }, {
@@ -836,6 +857,12 @@ class SessionManager extends EventEmitter {
         let insertIndex = 0;
         if (shouldSyncTargetSolves) {
             targetSession.solvesLoaded = true;
+            if (targetSession.isSortedByTimestamp === false) {
+                targetSession.solves.sort(compareSolvesByTimestamp);
+                const sortedMeta = computeSessionTimestampMeta(targetSession.solves);
+                targetSession.allTimestampsNonNegative = sortedMeta.allNonNegative;
+                targetSession.isSortedByTimestamp = sortedMeta.isSorted;
+            }
             insertIndex = findSolveInsertIndex(targetSession.solves, solve);
             targetSession.solves.splice(insertIndex, 0, solve);
             if (!(solve.timestamp >= 0)) {
@@ -1126,8 +1153,16 @@ class SessionManager extends EventEmitter {
         let firstInsertedIndex = 0;
         if (shouldSyncTargetSolves) {
             targetSession.solvesLoaded = true;
-            const mergeResult = mergeSolvesByTimestampFast(targetSession.solves, movedSolves);
-            firstInsertedIndex = mergeResult.firstChangedIndex;
+            const targetSolvesSorted = targetSession.isSortedByTimestamp !== false
+                ? targetSession.solves
+                : targetSession.solves.slice().sort(compareSolvesByTimestamp);
+            const movedSolvesSorted = sourceSession.isSortedByTimestamp !== false
+                ? movedSolves
+                : movedSolves.slice().sort(compareSolvesByTimestamp);
+            const mergeResult = mergeSolvesByTimestampFast(targetSolvesSorted, movedSolvesSorted);
+            firstInsertedIndex = targetSession.isSortedByTimestamp !== false
+                ? mergeResult.firstChangedIndex
+                : 0;
             setSessionSolves(targetSession, mergeResult.merged, true);
         }
 

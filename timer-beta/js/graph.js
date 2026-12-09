@@ -1,6 +1,6 @@
 import { formatTime, getEffectiveTime, EventEmitter } from './utils.js?v=2026120904';
 import { settings } from './settings.js?v=2026120904';
-import { parseGraphStatType } from './stats.js?v=2026120904';
+import { buildRollingStatValues, parseGraphStatType } from './stats.js?v=2026120904';
 
 /**
  * Time trend graph with pan/zoom controls.
@@ -760,67 +760,6 @@ function getAllTimes() {
     return times;
 }
 
-class FenwickTree {
-    constructor(size) {
-        this.size = Math.max(1, size);
-        this.tree = new Float64Array(this.size + 1);
-    }
-
-    add(index, delta) {
-        for (let i = index; i <= this.size; i += i & -i) {
-            this.tree[i] += delta;
-        }
-    }
-}
-
-function sumOfSmallestK(countTree, sumTree, indexToValue, k, totalCount, totalSum) {
-    if (k <= 0) return 0;
-    if (k >= totalCount) return totalSum;
-
-    let idx = 0;
-    let bit = 1;
-    while ((bit << 1) <= countTree.size) bit <<= 1;
-
-    let countSoFar = 0;
-    let sumSoFar = 0;
-
-    while (bit > 0) {
-        const next = idx + bit;
-        if (next <= countTree.size && (countSoFar + countTree.tree[next]) < k) {
-            idx = next;
-            countSoFar += countTree.tree[next];
-            sumSoFar += sumTree.tree[next];
-        }
-        bit >>= 1;
-    }
-
-    const targetIndex = idx + 1;
-    const remaining = k - countSoFar;
-    const pivotValue = indexToValue[targetIndex - 1] ?? 0;
-    return sumSoFar + (remaining * pivotValue);
-}
-
-function buildMeanRollingSeries(allTimes, windowSize) {
-    const values = new Array(allTimes.length).fill(null);
-    let sum = 0;
-    let dnfCount = 0;
-
-    for (let i = 0; i < allTimes.length; i++) {
-        const current = allTimes[i];
-        if (current === Infinity) dnfCount++; else sum += current;
-
-        if (i >= windowSize) {
-            const old = allTimes[i - windowSize];
-            if (old === Infinity) dnfCount--; else sum -= old;
-        }
-
-        if (i < windowSize - 1) continue;
-        values[i] = dnfCount > 0 ? Infinity : (sum / windowSize);
-    }
-
-    return values;
-}
-
 function buildCumulativeMeanSeries(allTimes) {
     const values = new Array(allTimes.length).fill(null);
     let sum = 0;
@@ -839,88 +778,6 @@ function buildCumulativeMeanSeries(allTimes) {
     return values;
 }
 
-function buildAverageRollingSeries(allTimes, windowSize, trim) {
-    const values = new Array(allTimes.length).fill(null);
-    if (allTimes.length < windowSize) return values;
-
-    const finiteValues = allTimes.filter(t => t !== Infinity);
-    if (finiteValues.length === 0) {
-        let dnfCount = 0;
-        for (let i = 0; i < allTimes.length; i++) {
-            if (allTimes[i] === Infinity) dnfCount++;
-            if (i >= windowSize && allTimes[i - windowSize] === Infinity) dnfCount--;
-            if (i >= windowSize - 1) values[i] = dnfCount > trim ? Infinity : null;
-        }
-        return values;
-    }
-
-    const indexToValue = Array.from(new Set(finiteValues)).sort((a, b) => a - b);
-    const valueToIndex = new Map(indexToValue.map((value, idx) => [value, idx + 1]));
-
-    const countTree = new FenwickTree(indexToValue.length);
-    const sumTree = new FenwickTree(indexToValue.length);
-
-    let dnfCount = 0;
-    let finiteCount = 0;
-    let finiteSum = 0;
-
-    const addTime = (t) => {
-        if (t === Infinity) {
-            dnfCount++;
-            return;
-        }
-
-        const index = valueToIndex.get(t);
-        if (!index) return;
-        countTree.add(index, 1);
-        sumTree.add(index, t);
-        finiteCount++;
-        finiteSum += t;
-    };
-
-    const removeTime = (t) => {
-        if (t === Infinity) {
-            dnfCount--;
-            return;
-        }
-
-        const index = valueToIndex.get(t);
-        if (!index) return;
-        countTree.add(index, -1);
-        sumTree.add(index, -t);
-        finiteCount--;
-        finiteSum -= t;
-    };
-
-    for (let i = 0; i < allTimes.length; i++) {
-        addTime(allTimes[i]);
-
-        if (i >= windowSize) {
-            removeTime(allTimes[i - windowSize]);
-        }
-
-        if (i < windowSize - 1) continue;
-        if (dnfCount > trim) {
-            values[i] = Infinity;
-            continue;
-        }
-
-        const highTrim = trim - dnfCount;
-        const rightRank = finiteCount - highTrim;
-        const leftRankMinusOne = trim;
-        if (rightRank <= leftRankMinusOne) {
-            values[i] = null;
-            continue;
-        }
-
-        const rightSum = sumOfSmallestK(countTree, sumTree, indexToValue, rightRank, finiteCount, finiteSum);
-        const leftSum = sumOfSmallestK(countTree, sumTree, indexToValue, leftRankMinusOne, finiteCount, finiteSum);
-        values[i] = (rightSum - leftSum) / (windowSize - (trim * 2));
-    }
-
-    return values;
-}
-
 function buildRollingSeries(allTimes, statType) {
     const config = parseGraphStatType(statType);
     if (!config) return new Array(allTimes.length).fill(null);
@@ -929,11 +786,7 @@ function buildRollingSeries(allTimes, statType) {
         return buildCumulativeMeanSeries(allTimes);
     }
 
-    if (config.kind === 'mo') {
-        return buildMeanRollingSeries(allTimes, config.windowSize);
-    }
-
-    return buildAverageRollingSeries(allTimes, config.windowSize, config.trim);
+    return buildRollingStatValues(allTimes, config);
 }
 
 function getCachedRollingSeries(statType, allTimes) {

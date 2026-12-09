@@ -23,7 +23,7 @@
   <title>UkraTimer</title>
 
   <link rel="manifest" href="manifest.webmanifest?v=2026120904">
-  <link rel="apple-touch-icon" href="resources/pwa-icon-180.png?v=2026120904">
+  <link rel="apple-touch-icon" href="resources/pwa-icon-180.png">
 
   <!-- Fonts (only critical above-the-fold Latin subsets; unversioned to match fonts.css and SW cache) -->
   <link rel="preload" href="resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2" as="font"
@@ -34,7 +34,7 @@
   <link rel="stylesheet" href="css/fonts.css?v=2026120904">
 
   <!-- Favicon -->
-  <link rel="icon" href="resources/pwa-icon.svg?v=2026120904" type="image/svg+xml">
+  <link rel="icon" href="resources/pwa-icon.svg" type="image/svg+xml">
 
   <!-- Early cold-boot scramble worker kick: starts generating first WCA scramble in parallel with CSS/JS -->
   <script>
@@ -90,6 +90,7 @@
       position: fixed;
       inset: 0;
       opacity: 0;
+      visibility: hidden;
       pointer-events: none;
     }
   </style>

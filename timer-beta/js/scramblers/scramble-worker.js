@@ -225,16 +225,23 @@ function takeOrGenerate(type) {
     return generateSingle(type);
 }
 
+var _activeBatchIds = Object.create(null);
 var _cancelledBatchIds = Object.create(null);
 
 function runChunkedBatch(id, type, count) {
     var scrambles = new Array(count);
     var completed = 0;
     var lastReported = 0;
+    _activeBatchIds[id] = true;
+
+    function finishBatch() {
+        delete _activeBatchIds[id];
+        delete _cancelledBatchIds[id];
+    }
 
     function step() {
         if (_cancelledBatchIds[id]) {
-            delete _cancelledBatchIds[id];
+            finishBatch();
             return;
         }
 
@@ -249,11 +256,12 @@ function runChunkedBatch(id, type, count) {
             }
 
             if (_cancelledBatchIds[id]) {
-                delete _cancelledBatchIds[id];
+                finishBatch();
                 return;
             }
 
             if (completed >= count) {
+                finishBatch();
                 if (completed !== lastReported) {
                     self.postMessage({
                         id: id,
@@ -273,7 +281,7 @@ function runChunkedBatch(id, type, count) {
             }
             setTimeout(step, 0);
         } catch (error) {
-            delete _cancelledBatchIds[id];
+            finishBatch();
             self.postMessage({
                 id: id,
                 ok: false,
@@ -293,7 +301,7 @@ self.onmessage = function (event) {
 
     try {
         if (action === 'cancel') {
-            if (id != null) _cancelledBatchIds[id] = true;
+            if (id != null && _activeBatchIds[id]) _cancelledBatchIds[id] = true;
             return;
         }
 
@@ -335,13 +343,3 @@ self.onmessage = function (event) {
         });
     }
 };
-
-/* Immediate cold-boot prewarm if requested via query param (e.g. ?v=...&prewarm=333) */
-var _initialPrewarmType = _workerParams.get('prewarm');
-if (_initialPrewarmType && TYPE_CONFIGS[_initialPrewarmType]) {
-    try {
-        _prewarmedScrambles[_initialPrewarmType] = [generateSingle(_initialPrewarmType)];
-    } catch (_err) {
-        /* Ignore prewarm error; next explicit request will surface if needed. */
-    }
-}

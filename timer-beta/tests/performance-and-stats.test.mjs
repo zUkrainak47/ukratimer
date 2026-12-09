@@ -141,6 +141,47 @@ test('StatsCache matches naive reference across mo3, ao5, ao12, ao25, ao100 with
     assert.ok(Math.abs(computed.best.ao12 - stats.best.ao12) < 1e-9);
     assert.ok(Math.abs(computed.best.ao100 - stats.best.ao100) < 1e-9);
     assert.ok(Math.abs(rollingStatAt(times260, times260.length - 1, 'ao100') - stats.current.ao100) < 1e-9);
+
+    // Multi-step catchup: append 8 solves without reading ao5/ao12/ao100 in between
+    const extraSolves = makeSeededSolves(268).slice(260);
+    const all268 = allSolves.concat(extraSolves);
+    for (const s of extraSolves) cache.append(s);
+    for (const statType of statTypes) {
+        const expected = new StatsCache();
+        expected.rebuild(all268);
+        assert.deepEqual(cache.getRollingStatValues(statType), expected.getRollingStatValues(statType));
+        assert.deepEqual(cache.getRollingStatNewBestFlags(statType), expected.getRollingStatNewBestFlags(statType));
+        assert.deepEqual(cache.getRollingStatSummary(statType), expected.getRollingStatSummary(statType));
+    }
+
+    // In-place updateAt(): last solve +2, record-holder DNF, and middle solve penalty toggle
+    const mutable = all268.map((s) => ({ ...s }));
+    cache.rebuild(mutable);
+    for (const statType of statTypes) cache.getRollingStatValues(statType); // warm all series
+
+    const editCases = [
+        { idx: mutable.length - 1, penalty: '+2' },
+        { idx: mutable.length - 1, penalty: 'DNF' },
+        { idx: cache.getBestTimeIndex(), penalty: 'DNF' },
+        { idx: 120, penalty: '+2' },
+        { idx: 120, penalty: null },
+    ];
+    for (const { idx, penalty } of editCases) {
+        mutable[idx] = { ...mutable[idx], penalty };
+        assert.equal(cache.updateAt(idx, mutable[idx]), true);
+        const ref = new StatsCache();
+        ref.rebuild(mutable);
+        assert.equal(cache.getBestTime(), ref.getBestTime());
+        assert.equal(cache.getBestTimeIndex(), ref.getBestTimeIndex());
+        assert.equal(cache.getValidCount(), ref.getValidCount());
+        assert.equal(cache.getValidSum(), ref.getValidSum());
+        assert.deepEqual(cache.getNewBestFlags(), ref.getNewBestFlags());
+        for (const statType of statTypes) {
+            assert.deepEqual(cache.getRollingStatValues(statType), ref.getRollingStatValues(statType));
+            assert.deepEqual(cache.getRollingStatNewBestFlags(statType), ref.getRollingStatNewBestFlags(statType));
+            assert.deepEqual(cache.getRollingStatSummary(statType), ref.getRollingStatSummary(statType));
+        }
+    }
 });
 
 test('toDayKey fast day-boundary cache matches Date formatting across midnight and year boundaries', () => {
@@ -192,7 +233,7 @@ test('scramble-worker generates clean valid scrambles for all 13 fast/medium wor
         setTimeout,
         clearTimeout,
         crypto: globalThis.crypto,
-        location: { href: 'https://ukratimer.com/timer-beta/js/scramblers/scramble-worker.js?v=test&prewarm=333' },
+        location: { href: 'https://ukratimer.com/timer-beta/js/scramblers/scramble-worker.js?v=test' },
         postMessage: (msg) => posted.push(msg),
         importScripts: (...urls) => {
             for (const url of urls) {
@@ -206,6 +247,7 @@ test('scramble-worker generates clean valid scrambles for all 13 fast/medium wor
 
     const workerSrc = fs.readFileSync(path.join(scramblersDir, 'scramble-worker.js'), 'utf8');
     vm.runInContext(workerSrc, ctx, { filename: 'scramble-worker.js' });
+    ctx.onmessage({ data: { action: 'prewarm', type: '333' } });
 
     const types = ['333', '222', '555', '666', '777', 'pyram', 'minx', 'skewb', 'sq1', 'clock', 'cmll', 'zbll', 'lsll'];
     for (let i = 0; i < types.length; i += 1) {
@@ -235,12 +277,14 @@ test('scramble-worker generates clean valid scrambles for all 13 fast/medium wor
     assert.equal(finalReply.scrambles.length, 25);
     assert.ok(posted.some((msg) => msg.id === 999 && msg.progress?.completed === 25));
 
-    // Verify cancel stops an in-flight batch cleanly
+    // Verify cancel stops an in-flight batch cleanly and late cancel does not leak
     posted.length = 0;
     ctx.onmessage({ data: { id: 1000, action: 'generateBatch', type: 'sq1', count: 100 } });
     ctx.onmessage({ data: { id: 1000, action: 'cancel' } });
     await new Promise((resolve) => setTimeout(resolve, 120));
     assert.equal(posted.some((msg) => msg.id === 1000 && msg.ok === true), false);
+    ctx.onmessage({ data: { id: 999, action: 'cancel' } });
+    assert.equal(Object.keys(vm.runInContext('_cancelledBatchIds', ctx)).length, 0);
 });
 
 test('scramble.js isolates 444/fto onto a dedicated heavy worker and silently pre-caches 444', async () => {
@@ -466,6 +510,13 @@ test('db.commitBulkSessionChanges only rewrites chunks at or after firstChangedI
         assert.equal(stores.sessions.get('s2').solveCount, 1600);
         assert.equal((await dbMod.getSolvesBySession('s2')).length, 1600);
 
+        // 2b. Re-merging the exact last solve must NOT duplicate it via tail-append fast path
+        const lastOfS2 = newerSolves[newerSolves.length - 1];
+        await dbMod.commitBulkSessionChanges([
+            { kind: 'mergeIntoUnloaded', sessionId: 's2', incomingSolves: [lastOfS2] },
+        ]);
+        assert.equal((await dbMod.getSolvesBySession('s2')).length, 1600, 'duplicate tail solve must be deduplicated');
+
         // 3. Delete ALL solves from s1 -> 0 chunk puts, 1 range delete
         opCounts.chunkGets = opCounts.chunkGetAlls = opCounts.chunkPuts = opCounts.chunkDeletes = 0;
         await dbMod.commitBulkSessionChanges([
@@ -556,6 +607,7 @@ test('db.commitBulkSessionChanges only rewrites chunks at or after firstChangedI
         assert.equal(reloadedS5.solves[0].id, 'legacy_early', 'earlier solve must not be lost');
         assert.equal(new Set(reloadedS5.solves.map((s) => s.id)).size, 600, 'must have zero duplicate solves');
     } finally {
+        fakeDb.onversionchange?.();
         globalThis.indexedDB = prevIndexedDB;
         globalThis.IDBKeyRange = prevIDBKeyRange;
         globalThis.localStorage = prevLocalStorage;
@@ -665,7 +717,23 @@ test('DailyStreakStore preserves concurrent mutations during init() and avoids d
         releaseCursor();
         await initPromise;
         assert.equal(store.getState(1, todayTs).todayCount, 2);
+
+        // 3. Disabled tracking mode must not accumulate _preInitMutations or scan IDB on deleteSolve
+        let cursorCalls = 0;
+        const origTx = fakeDb.transaction.bind(fakeDb);
+        fakeDb.transaction = (...args) => {
+            cursorCalls += 1;
+            return origTx(...args);
+        };
+        const disabledStore = new streaksMod.DailyStreakStore();
+        disabledStore.setTrackingEnabled(false);
+        disabledStore.upsertSolve({ id: 's_off_1', sessionId: 's1', time: 10000, penalty: null, timestamp: todayTs });
+        disabledStore.updateSolve({ id: 's_off_1', sessionId: 's1', time: 10000, penalty: '+2', timestamp: todayTs });
+        disabledStore.deleteSolve('s_unknown_old');
+        assert.equal(disabledStore._preInitMutations.length, 0);
+        assert.equal(cursorCalls, 0);
     } finally {
+        fakeDb.onversionchange?.();
         globalThis.indexedDB = prevIndexedDB;
         globalThis.IDBKeyRange = prevIDBKeyRange;
         globalThis.localStorage = prevLocalStorage;
@@ -673,19 +741,289 @@ test('DailyStreakStore preserves concurrent mutations during init() and avoids d
     }
 });
 
-test('index.html and sw.js keep canonical worker URL, unversioned font preloads, and safe SW activation', () => {
+test('openDB deduplicates concurrent callers, waits for migration, and clears streak cache on replaceAllData', async () => {
+    const prevIndexedDB = globalThis.indexedDB;
+    const prevIDBKeyRange = globalThis.IDBKeyRange;
+    const prevLocalStorage = globalThis.localStorage;
+
+    const storedLs = new Map([
+        ['cubetimer_dailyStreakDayCountsCache_v1', JSON.stringify({ '2026-01-01': 9 })],
+    ]);
+    const stores = {
+        sessions: new Map([['s1', { id: 's1', name: 'S1', order: 0 }]]),
+        solveChunks: new Map(),
+        solves: new Map([
+            ['old_1', { id: 'old_1', sessionId: 's1', time: 9000, penalty: null, timestamp: 1000 }],
+        ]),
+    };
+    let openCalls = 0;
+
+    globalThis.IDBKeyRange = { bound: (lower, upper) => ({ lower, upper }) };
+    globalThis.localStorage = {
+        getItem: (k) => (storedLs.has(k) ? storedLs.get(k) : null),
+        setItem: (k, v) => storedLs.set(k, String(v)),
+        removeItem: (k) => storedLs.delete(k),
+    };
+
+    function makeReq(result, delayMs = 0) {
+        const req = { result, onsuccess: null, onerror: null };
+        if (delayMs > 0) setTimeout(() => req.onsuccess?.({ target: req }), delayMs);
+        else queueMicrotask(() => req.onsuccess?.({ target: req }));
+        return req;
+    }
+
+    function makeStore(name) {
+        const map = stores[name];
+        return {
+            get: (k) => makeReq(map.has(k) ? structuredClone(map.get(k)) : undefined),
+            getAll: (range) => {
+                const vals = [];
+                for (const [k, v] of map.entries()) {
+                    if (!range || (k >= range.lower && k <= range.upper)) vals.push(structuredClone(v));
+                }
+                return makeReq(vals, name === 'sessions' ? 10 : 0);
+            },
+            put: (v) => { map.set(v.id, structuredClone(v)); return makeReq(v.id); },
+            clear: () => { map.clear(); return makeReq(undefined); },
+            count: () => makeReq(map.size),
+            index: () => ({
+                getAll: (sessionId) => makeReq(
+                    Array.from(map.values()).filter((v) => v.sessionId === sessionId).map((v) => structuredClone(v)),
+                ),
+            }),
+        };
+    }
+
+    const fakeDb = {
+        objectStoreNames: { contains: (n) => n in stores },
+        transaction(names) {
+            const tx = {
+                objectStoreNames: { contains: (n) => (Array.isArray(names) ? names : [names]).includes(n) },
+                objectStore: (n) => makeStore(n),
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+            };
+            setTimeout(() => tx.oncomplete?.(), 15);
+            return tx;
+        },
+        close() {},
+    };
+
+    globalThis.indexedDB = {
+        open() {
+            openCalls += 1;
+            const req = { result: fakeDb, onupgradeneeded: null, onblocked: null, onsuccess: null, onerror: null };
+            setTimeout(() => req.onsuccess?.({ target: req }), 5);
+            return req;
+        },
+    };
+
+    try {
+        const dbMod = await import(`../js/db.js?openRaceTest=${Date.now()}`);
+        // Launch two concurrent openDB() calls while migration is still running
+        const [dbA, dbB] = await Promise.all([dbMod.openDB(), dbMod.openDB()]);
+        assert.equal(openCalls, 1, 'concurrent openDB calls must share one indexedDB.open');
+        assert.equal(dbA, dbB);
+        // Both callers must see migrated chunks and chunksCanonical === true
+        assert.equal(stores.solveChunks.size, 1);
+        assert.equal(stores.sessions.get('s1').chunksCanonical, true);
+
+        // replaceAllData must invalidate stale streak day-counts cache
+        await dbMod.replaceAllData(
+            [{ id: 's2', name: 'S2', order: 0 }],
+            [{ id: 'new_1', sessionId: 's2', time: 8000, penalty: null, timestamp: 2000 }],
+        );
+        assert.equal(storedLs.has('cubetimer_dailyStreakDayCountsCache_v1'), false);
+    } finally {
+        fakeDb.onversionchange?.();
+        globalThis.indexedDB = prevIndexedDB;
+        globalThis.IDBKeyRange = prevIDBKeyRange;
+        globalThis.localStorage = prevLocalStorage;
+    }
+});
+
+test('index.html, manifest.webmanifest, and sw.js keep canonical worker URL, unversioned precached assets, and safe SW activation', () => {
     const html = fs.readFileSync(path.resolve(__dirname, '../index.html'), 'utf8');
     const sw = fs.readFileSync(path.resolve(__dirname, '../sw.js'), 'utf8');
+    const manifest = fs.readFileSync(path.resolve(__dirname, '../manifest.webmanifest'), 'utf8');
 
     // Early boot worker URL must match SW precache (no &prewarm= query param) and clean up on error
     assert.ok(!html.includes('&prewarm='), 'early boot worker URL should not include &prewarm= query param');
     assert.ok(html.includes("postMessage({ action: 'prewarm', type })"), 'early boot worker should prewarm via postMessage');
     assert.ok(html.includes("addEventListener('error'"), 'early boot worker should clear reference on error');
 
-    // Font preloads must not append ?v= since fonts.css and sw.js use unversioned hashed filenames
+    // Font preloads and PWA icons must not append ?v= since sw.js precaches them unversioned
     assert.ok(!/\.woff2\?v=/.test(html), 'font preload URLs should not append ?v=');
+    assert.ok(!/pwa-icon[^"]*\?v=/.test(html), 'PWA icon URLs in index.html should match unversioned SW precache');
+    assert.ok(!/pwa-icon[^"]*\?v=/.test(manifest), 'PWA icon URLs in manifest.webmanifest should match unversioned SW precache');
+
+    // Inline overlay FOUC guard must include visibility: hidden
+    const styleStart = html.indexOf('.modal-overlay:not(.active)');
+    const styleEnd = html.indexOf('</style>', styleStart);
+    assert.ok(html.slice(styleStart, styleEnd).includes('visibility: hidden'), 'inline overlay guard should set visibility: hidden');
 
     // SW install must not unconditionally skipWaiting() while update toast manages reload
     const installBlock = sw.slice(sw.indexOf("addEventListener('install'"), sw.indexOf("addEventListener('activate'"));
     assert.ok(!installBlock.includes('skipWaiting'), 'SW install should wait for user reload instead of calling skipWaiting()');
+});
+
+test('SessionManager detects multi-tab revision jump during addSolve/togglePenalty so subsequent delete preserves other-tab solves', async () => {
+    const prevIndexedDB = globalThis.indexedDB;
+    const prevIDBKeyRange = globalThis.IDBKeyRange;
+    const prevLocalStorage = globalThis.localStorage;
+    const prevDocument = globalThis.document;
+
+    globalThis.document = {
+        body: {
+            classList: {
+                toggle() {},
+                add() {},
+                remove() {},
+            },
+        },
+        documentElement: {
+            style: {
+                setProperty() {},
+            },
+        },
+        querySelector() { return null; },
+    };
+
+    const storedLs = new Map([
+        ['cubetimer_db_v2_ready', '1'],
+        ['cubetimer_activeSessionId', JSON.stringify('s1')],
+    ]);
+    const stores = {
+        sessions: new Map([
+            ['s1', { id: 's1', name: 'S1', createdAt: 1, order: 0, scrambleType: '333', settings: {}, solveCount: 2, storageRevision: 1, chunksCanonical: true }],
+        ]),
+        solveChunks: new Map([
+            ['s1\u00000000000000', {
+                id: 's1\u00000000000000',
+                sessionId: 's1',
+                chunkIndex: 0,
+                solves: [
+                    { id: 'a', sessionId: 's1', time: 10000, penalty: null, timestamp: 1000 },
+                    { id: 'b', sessionId: 's1', time: 11000, penalty: null, timestamp: 2000 },
+                ],
+            }],
+        ]),
+        solves: new Map(),
+    };
+
+    globalThis.IDBKeyRange = { bound: (lower, upper) => ({ lower, upper }) };
+    globalThis.localStorage = {
+        getItem: (k) => (storedLs.has(k) ? storedLs.get(k) : null),
+        setItem: (k, v) => storedLs.set(k, String(v)),
+        removeItem: (k) => storedLs.delete(k),
+    };
+
+    function makeReq(result) {
+        const req = { result, onsuccess: null, onerror: null };
+        queueMicrotask(() => req.onsuccess?.({ target: req }));
+        return req;
+    }
+
+    function makeStore(name) {
+        const map = stores[name];
+        return {
+            get: (k) => makeReq(map.has(k) ? structuredClone(map.get(k)) : undefined),
+            getAll: (range) => {
+                const vals = [];
+                for (const [k, v] of map.entries()) {
+                    if (!range || (k >= range.lower && k <= range.upper)) vals.push(structuredClone(v));
+                }
+                return makeReq(vals);
+            },
+            put: (v) => { map.set(v.id, structuredClone(v)); return makeReq(v.id); },
+            delete: (keyOrRange) => {
+                if (keyOrRange && typeof keyOrRange === 'object' && 'lower' in keyOrRange) {
+                    for (const k of Array.from(map.keys())) {
+                        if (k >= keyOrRange.lower && k <= keyOrRange.upper) map.delete(k);
+                    }
+                } else {
+                    map.delete(keyOrRange);
+                }
+                return makeReq(undefined);
+            },
+            count: () => makeReq(map.size),
+        };
+    }
+
+    const fakeDb = {
+        objectStoreNames: { contains: (n) => n in stores },
+        transaction(names) {
+            const tx = {
+                objectStoreNames: { contains: (n) => (Array.isArray(names) ? names : [names]).includes(n) },
+                objectStore: (n) => makeStore(n),
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+            };
+            setTimeout(() => tx.oncomplete?.(), 0);
+            return tx;
+        },
+        close() {},
+    };
+
+    globalThis.indexedDB = {
+        open() {
+            const req = { result: fakeDb, onupgradeneeded: null, onblocked: null, onsuccess: null, onerror: null };
+            queueMicrotask(() => req.onsuccess?.({ target: req }));
+            return req;
+        },
+    };
+
+    try {
+        const sessionMod = await import(`../js/session.js?multiTabRevTest=${Date.now()}`);
+        const dbMod = await import('../js/db.js?v=2026120904');
+        const sm = sessionMod.sessionManager;
+        await sm.init();
+
+        // Simulate Tab 2 deleting 'b' and adding 'c' (same count = 2, but revision bumped 1 -> 3)
+        await dbMod.commitBulkSessionChanges([
+            {
+                kind: 'replace',
+                sessionId: 's1',
+                solves: [
+                    { id: 'a', sessionId: 's1', time: 10000, penalty: null, timestamp: 1000 },
+                    { id: 'c', sessionId: 's1', time: 9500, penalty: null, timestamp: 3000 },
+                ],
+                startIndex: 0,
+                sorted: true,
+            },
+        ]);
+        await dbMod.addSolve({ id: 'c2', sessionId: 's1', time: 9600, penalty: null, timestamp: 3500 });
+        await dbMod.commitBulkSessionChanges([
+            {
+                kind: 'replace',
+                sessionId: 's1',
+                solves: [
+                    { id: 'a', sessionId: 's1', time: 10000, penalty: null, timestamp: 1000 },
+                    { id: 'c', sessionId: 's1', time: 9500, penalty: null, timestamp: 3000 },
+                ],
+                startIndex: 0,
+                sorted: true,
+            },
+        ]);
+
+        // Tab 1 adds solve 'd' — IDB revision jumps past expectedNextRevision (2 -> 5)
+        const added = sm.addSolve(9000, "R U R' U'");
+        await sm.waitForPendingSolvePersistence();
+        assert.equal(sm.getActiveSession().storageDiverged, true, 'addSolve must flag storageDiverged on revision jump');
+
+        // Tab 1 deletes 'a' — must use ID-based fallback so 'b' is NOT resurrected and 'c' is preserved
+        sm.deleteSolve('a');
+        await sm.waitForPendingSolvePersistence();
+
+        const finalSolves = await dbMod.getSolvesBySession('s1');
+        assert.deepEqual(finalSolves.map((s) => s.id), ['c', added.id]);
+    } finally {
+        fakeDb.onversionchange?.();
+        globalThis.indexedDB = prevIndexedDB;
+        globalThis.IDBKeyRange = prevIDBKeyRange;
+        globalThis.localStorage = prevLocalStorage;
+        globalThis.document = prevDocument;
+    }
 });

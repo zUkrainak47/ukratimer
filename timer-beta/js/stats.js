@@ -465,7 +465,7 @@ function buildRollingSmallWindowAverageSeries(times, windowSize, trim) {
     }
 
     const sorted = new Float64Array(windowSize);
-    const invCount = 1 / (windowSize - (trim * 2));
+    const divisor = windowSize - (trim * 2);
     let finiteCount = 0;
     let finiteSum = 0;
     let dnfCount = 0;
@@ -530,7 +530,7 @@ function buildRollingSmallWindowAverageSeries(times, windowSize, trim) {
             trimmedSum -= sorted[k];
         }
 
-        const val = trimmedSum * invCount;
+        const val = trimmedSum / divisor;
         values[i] = val;
         if (val < rollingBest) {
             rollingBest = val;
@@ -575,7 +575,7 @@ function buildRollingFenwickAverageSeries(times, windowSize, trim, compression) 
 
     const countTree = new Int32Array(treeSize + 1);
     const sumTree = new Float64Array(treeSize + 1);
-    const invCount = 1 / (windowSize - (trim * 2));
+    const divisor = windowSize - (trim * 2);
 
     let dnfCount = 0;
     let finiteCount = 0;
@@ -672,7 +672,7 @@ function buildRollingFenwickAverageSeries(times, windowSize, trim, compression) 
             leftSum = acc + ((lowTrim - cnt) * uniqueValues[pos]);
         }
 
-        const val = (rightSum - leftSum) * invCount;
+        const val = (rightSum - leftSum) / divisor;
         values[i] = val;
         if (val < rollingBest) {
             rollingBest = val;
@@ -692,7 +692,7 @@ function buildRollingFenwickAverageSeries(times, windowSize, trim, compression) 
     };
 }
 
-function buildRollingStatSeries(times, config, compression = null) {
+export function buildRollingStatSeries(times, config, compression = null) {
     if (config.kind === 'mo') {
         return buildRollingMeanSeries(times, config.windowSize);
     }
@@ -866,6 +866,128 @@ export class StatsCache {
         }
     }
 
+    /**
+     * Update a single solve in-place (e.g. +2 / DNF penalty toggle) without rebuilding
+     * coordinate compression or Fenwick trees. Only recomputes affected rolling windows.
+     * @param {number} index
+     * @param {object} solve
+     * @returns {boolean} true if updated in-place, false if caller should fall back to rebuild()
+     */
+    updateAt(index, solve) {
+        const n = this._times.length;
+        if (!Number.isInteger(index) || index < 0 || index >= n) return false;
+
+        const solveId = solve?.id != null ? String(solve.id) : '';
+        if (this._solveIds[index] !== solveId) return false;
+
+        if (solve?.phaseSplits) {
+            const splitCount = getSolvePhaseSplits(solve).length;
+            if (splitCount > 1 && splitCount > this._maxPhaseCount) {
+                this._maxPhaseCount = splitCount;
+            }
+        }
+
+        const oldTime = this._times[index];
+        const newTime = getEffectiveTime(solve);
+        if (oldTime === newTime) return true;
+
+        this._times[index] = newTime;
+        this._coordCompression = null;
+
+        if (oldTime !== Infinity) {
+            this._validSum -= oldTime;
+            this._validCount -= 1;
+        }
+        if (newTime !== Infinity) {
+            this._validSum += newTime;
+            this._validCount += 1;
+        }
+
+        // Update single best & new-best flags
+        if (index === n - 1 && this._bestTimeIndex !== index) {
+            if (newTime !== Infinity && newTime < this._rollingBestTime) {
+                this._rollingBestTime = newTime;
+                this._bestTime = newTime;
+                this._bestTimeIndex = index;
+                this._newBestFlags[index] = true;
+            } else {
+                this._newBestFlags[index] = false;
+            }
+        } else {
+            let rollingBestTime = Infinity;
+            let bestTimeIndex = -1;
+            const times = this._times;
+            const newBestFlags = this._newBestFlags;
+            for (let i = 0; i < n; i += 1) {
+                const t = times[i];
+                if (t !== Infinity && t < rollingBestTime) {
+                    rollingBestTime = t;
+                    bestTimeIndex = i;
+                    newBestFlags[i] = true;
+                } else {
+                    newBestFlags[i] = false;
+                }
+            }
+            this._rollingBestTime = rollingBestTime;
+            this._bestTime = bestTimeIndex >= 0 ? rollingBestTime : null;
+            this._bestTimeIndex = bestTimeIndex;
+        }
+
+        // Incrementally patch each already-computed rolling series
+        for (const [key, entry] of this._rollingSeries.entries()) {
+            if (entry.values.length !== n) {
+                this._rollingSeries.delete(key);
+                continue;
+            }
+
+            const config = entry.config;
+            const start = Math.max(index, config.windowSize - 1);
+            const end = Math.min(n - 1, index + config.windowSize - 1);
+            if (start > end) continue;
+
+            if (((end - start + 1) * config.windowSize) >= n) {
+                this._rollingSeries.delete(key);
+                continue;
+            }
+
+            for (let j = start; j <= end; j += 1) {
+                entry.values[j] = rollingStatAt(this._times, j, config);
+            }
+
+            if (start === end && start === n - 1 && entry.bestIndex !== start) {
+                const val = entry.values[start];
+                if (val != null && val !== Infinity && val < entry.rollingBest) {
+                    entry.rollingBest = val;
+                    entry.best = val;
+                    entry.bestIndex = start;
+                    entry.newBestFlags[start] = true;
+                } else {
+                    entry.newBestFlags[start] = false;
+                }
+            } else {
+                let rollingBest = Infinity;
+                let bestIndex = -1;
+                const values = entry.values;
+                const flags = entry.newBestFlags;
+                for (let j = 0; j < n; j += 1) {
+                    const val = values[j];
+                    if (val != null && val !== Infinity && val < rollingBest) {
+                        rollingBest = val;
+                        bestIndex = j;
+                        flags[j] = true;
+                    } else {
+                        flags[j] = false;
+                    }
+                }
+                entry.rollingBest = rollingBest;
+                entry.best = bestIndex >= 0 ? rollingBest : null;
+                entry.bestIndex = bestIndex;
+            }
+        }
+
+        return true;
+    }
+
     matchesSolves(solves) {
         if (!Array.isArray(solves)) return false;
         const len = solves.length;
@@ -996,17 +1118,21 @@ export class StatsCache {
             return entry;
         }
 
-        if (entry && entry.values.length === (length - 1)) {
-            const nextValue = rollingStatAt(this._times, length - 1, config);
-            entry.values.push(nextValue);
+        const delta = entry ? (length - entry.values.length) : -1;
+        if (entry && delta > 0 && (delta === 1 || (delta * config.windowSize) < length)) {
+            const startIdx = entry.values.length;
+            for (let idx = startIdx; idx < length; idx += 1) {
+                const nextValue = rollingStatAt(this._times, idx, config);
+                entry.values.push(nextValue);
 
-            if (nextValue != null && nextValue !== Infinity && nextValue < entry.rollingBest) {
-                entry.rollingBest = nextValue;
-                entry.best = nextValue;
-                entry.bestIndex = length - 1;
-                entry.newBestFlags.push(true);
-            } else {
-                entry.newBestFlags.push(false);
+                if (nextValue != null && nextValue !== Infinity && nextValue < entry.rollingBest) {
+                    entry.rollingBest = nextValue;
+                    entry.best = nextValue;
+                    entry.bestIndex = idx;
+                    entry.newBestFlags.push(true);
+                } else {
+                    entry.newBestFlags.push(false);
+                }
             }
 
             return entry;

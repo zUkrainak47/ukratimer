@@ -3,6 +3,7 @@ const DB_VERSION = 2;
 const STORAGE_PREFIX = 'cubetimer_';
 const LOCAL_STORAGE_MIGRATION_SKIPPED_KEY = STORAGE_PREFIX + 'sessions_migration_skipped_v2';
 const DB_V2_READY_KEY = STORAGE_PREFIX + 'db_v2_ready';
+const DAILY_STREAK_DAY_COUNTS_CACHE_KEY = STORAGE_PREFIX + 'dailyStreakDayCountsCache_v1';
 export const SOLVE_CHUNK_SIZE = 512;
 
 const DB_BLOCKED_UPGRADE_MESSAGE = 'UkraTimer needs to upgrade local storage, but another UkraTimer tab is still open. Close the other UkraTimer tabs, then reload this page.';
@@ -10,6 +11,7 @@ const CHUNK_ID_SEPARATOR = '\u0000';
 const CHUNK_ID_WIDTH = 10;
 
 let _db = null;
+let _openDBPromise = null;
 let _blockedUpgradeNotified = false;
 
 function _sessionOrderValue(session) {
@@ -240,10 +242,10 @@ function _getStoreNames(db, names) {
     return names.filter((name) => db.objectStoreNames.contains(name));
 }
 
-async function _hasExistingIndexedAppData() {
-    const storeNames = _getStoreNames(_db, ['sessions', 'solveChunks', 'solves']);
+async function _hasExistingIndexedAppData(db) {
+    const storeNames = _getStoreNames(db, ['sessions', 'solveChunks', 'solves']);
     for (const storeName of storeNames) {
-        if (await _countStore(_db, storeName) > 0) return true;
+        if (await _countStore(db, storeName) > 0) return true;
     }
     return false;
 }
@@ -277,7 +279,10 @@ function _notifyBlockedUpgrade() {
 function _attachDBLifecycleHandlers(db) {
     db.onversionchange = () => {
         db.close();
-        if (_db === db) _db = null;
+        if (_db === db) {
+            _db = null;
+            _openDBPromise = null;
+        }
         console.warn('UkraTimer storage was closed because a newer app version requested a database upgrade.');
         _dispatchStorageEvent('ukratimer:dbVersionChange', {
             databaseName: DB_NAME,
@@ -289,69 +294,79 @@ function _attachDBLifecycleHandlers(db) {
 /**
  * Open (or create/upgrade) the IndexedDB database.
  * On first run, migrates old localStorage/per-solve IndexedDB data into chunks.
+ * Deduplicates concurrent calls and keeps `_db` unpublished until migrations finish.
  * @returns {Promise<IDBDatabase>}
  */
 export async function openDB() {
     if (_db) return _db;
+    if (_openDBPromise) return _openDBPromise;
 
-    _db = await new Promise((resolve, reject) => {
-        const request = indexedDB.open(DB_NAME, DB_VERSION);
+    _openDBPromise = (async () => {
+        const db = await new Promise((resolve, reject) => {
+            const request = indexedDB.open(DB_NAME, DB_VERSION);
 
-        request.onupgradeneeded = (event) => {
-            const db = event.target.result;
+            request.onupgradeneeded = (event) => {
+                const upgradeDb = event.target.result;
 
-            if (!db.objectStoreNames.contains('sessions')) {
-                db.createObjectStore('sessions', { keyPath: 'id' });
-            }
+                if (!upgradeDb.objectStoreNames.contains('sessions')) {
+                    upgradeDb.createObjectStore('sessions', { keyPath: 'id' });
+                }
 
-            // Kept for legacy v1 migration only. New writes use solveChunks.
-            if (!db.objectStoreNames.contains('solves')) {
-                const solveStore = db.createObjectStore('solves', { keyPath: 'id' });
-                solveStore.createIndex('sessionId', 'sessionId', { unique: false });
-            }
+                // Kept for legacy v1 migration only. New writes use solveChunks.
+                if (!upgradeDb.objectStoreNames.contains('solves')) {
+                    const solveStore = upgradeDb.createObjectStore('solves', { keyPath: 'id' });
+                    solveStore.createIndex('sessionId', 'sessionId', { unique: false });
+                }
 
-            if (!db.objectStoreNames.contains('solveChunks')) {
-                const chunkStore = db.createObjectStore('solveChunks', { keyPath: 'id' });
-                chunkStore.createIndex('sessionId', 'sessionId', { unique: false });
-            }
-        };
+                if (!upgradeDb.objectStoreNames.contains('solveChunks')) {
+                    const chunkStore = upgradeDb.createObjectStore('solveChunks', { keyPath: 'id' });
+                    chunkStore.createIndex('sessionId', 'sessionId', { unique: false });
+                }
+            };
 
-        request.onblocked = _notifyBlockedUpgrade;
-        request.onsuccess = (event) => {
-            const db = event.target.result;
-            _attachDBLifecycleHandlers(db);
-            resolve(db);
-        };
-        request.onerror = (event) => reject(event.target.error);
-    });
+            request.onblocked = _notifyBlockedUpgrade;
+            request.onsuccess = (event) => {
+                const openedDb = event.target.result;
+                _attachDBLifecycleHandlers(openedDb);
+                resolve(openedDb);
+            };
+            request.onerror = (event) => reject(event.target.error);
+        });
 
-    const hasLocalStorage = typeof localStorage !== 'undefined';
-    const hasLegacyLocalSessions = hasLocalStorage && Boolean(localStorage.getItem(STORAGE_PREFIX + 'sessions'));
-    const isAlreadyReady = hasLocalStorage && !hasLegacyLocalSessions && localStorage.getItem(DB_V2_READY_KEY) === '1';
+        const hasLocalStorage = typeof localStorage !== 'undefined';
+        const hasLegacyLocalSessions = hasLocalStorage && Boolean(localStorage.getItem(STORAGE_PREFIX + 'sessions'));
+        const isAlreadyReady = hasLocalStorage && !hasLegacyLocalSessions && localStorage.getItem(DB_V2_READY_KEY) === '1';
 
-    if (!isAlreadyReady) {
-        await _migrateFromLocalStorage();
-        await _migrateLegacySolvesStore();
-        await _backfillSessionSolveCounts();
-        if (hasLocalStorage && !localStorage.getItem(STORAGE_PREFIX + 'sessions')) {
-            try {
-                localStorage.setItem(DB_V2_READY_KEY, '1');
-            } catch (_err) {
-                /* Ignore storage quota errors */
+        if (!isAlreadyReady) {
+            await _migrateFromLocalStorage(db);
+            await _migrateLegacySolvesStore(db);
+            await _backfillSessionSolveCounts(db);
+            if (hasLocalStorage && !localStorage.getItem(STORAGE_PREFIX + 'sessions')) {
+                try {
+                    localStorage.setItem(DB_V2_READY_KEY, '1');
+                } catch (_err) {
+                    /* Ignore storage quota errors */
+                }
             }
         }
-    }
 
-    return _db;
+        _db = db;
+        return db;
+    })().catch((error) => {
+        _openDBPromise = null;
+        throw error;
+    });
+
+    return _openDBPromise;
 }
 
 // ──── Migration ────
 
-async function _migrateFromLocalStorage() {
+async function _migrateFromLocalStorage(db) {
     const raw = localStorage.getItem(STORAGE_PREFIX + 'sessions');
     if (!raw) return;
 
-    if (await _hasExistingIndexedAppData()) {
+    if (await _hasExistingIndexedAppData(db)) {
         if (localStorage.getItem(LOCAL_STORAGE_MIGRATION_SKIPPED_KEY) !== 'true') {
             console.warn('Skipping embedded localStorage migration because IndexedDB already contains timer data. Keeping localStorage sessions as a backup.');
             localStorage.setItem(LOCAL_STORAGE_MIGRATION_SKIPPED_KEY, 'true');
@@ -374,7 +389,7 @@ async function _migrateFromLocalStorage() {
 
     console.log('Migrating embedded localStorage sessions to chunked IndexedDB...');
 
-    const tx = _db.transaction(_getStoreNames(_db, ['sessions', 'solveChunks', 'solves']), 'readwrite');
+    const tx = db.transaction(_getStoreNames(db, ['sessions', 'solveChunks', 'solves']), 'readwrite');
     const sessionStore = tx.objectStore('sessions');
     const chunkStore = tx.objectStore('solveChunks');
     const solveStore = tx.objectStoreNames.contains('solves') ? tx.objectStore('solves') : null;
@@ -395,7 +410,7 @@ async function _migrateFromLocalStorage() {
             order: Number.isFinite(session.order) ? session.order : index,
             ...(typeof session.scrambleType === 'string' ? { scrambleType: session.scrambleType } : {}),
             ...(session.settings && typeof session.settings === 'object' ? { settings: session.settings } : {}),
-        }, sanitizedSolves.length));
+        }, sanitizedSolves.length, { chunksCanonical: true }));
         _buildSessionChunks(sessionId, sanitizedSolves).forEach((chunk) => chunkStore.put(chunk));
     });
 
@@ -405,19 +420,19 @@ async function _migrateFromLocalStorage() {
     console.log('Chunked localStorage migration complete.');
 }
 
-async function _migrateLegacySolvesStore() {
-    if (!_db.objectStoreNames.contains('solves') || !_db.objectStoreNames.contains('solveChunks')) return;
+async function _migrateLegacySolvesStore(db) {
+    if (!db.objectStoreNames.contains('solves') || !db.objectStoreNames.contains('solveChunks')) return;
 
-    const existingChunkCount = await _countStore(_db, 'solveChunks');
+    const existingChunkCount = await _countStore(db, 'solveChunks');
     if (existingChunkCount > 0) return;
 
-    const legacySolveCount = await _countStore(_db, 'solves');
+    const legacySolveCount = await _countStore(db, 'solves');
     if (legacySolveCount === 0) return;
 
     console.log('Migrating per-solve IndexedDB records to chunked storage...');
 
-    const sessions = await _getAll(_db, 'sessions');
-    const tx = _db.transaction(['sessions', 'solves', 'solveChunks'], 'readwrite');
+    const sessions = await _getAll(db, 'sessions');
+    const tx = db.transaction(['sessions', 'solves', 'solveChunks'], 'readwrite');
     const sessionStore = tx.objectStore('sessions');
     const solveStore = tx.objectStore('solves');
     const chunkStore = tx.objectStore('solveChunks');
@@ -427,7 +442,7 @@ async function _migrateLegacySolvesStore() {
         const solves = await _getAllFromIndex(solveIndex, session.id);
         solves.sort(_compareSolvesByTimestamp);
         _buildSessionChunks(session.id, solves, { sort: false }).forEach((chunk) => chunkStore.put(chunk));
-        sessionStore.put(_normalizeSessionForStorage(session, solves.length));
+        sessionStore.put(_normalizeSessionForStorage(session, solves.length, { chunksCanonical: true }));
     }
 
     solveStore.clear();
@@ -435,12 +450,12 @@ async function _migrateLegacySolvesStore() {
     console.log('Chunked IndexedDB migration complete.');
 }
 
-async function _backfillSessionSolveCounts() {
-    const sessions = await _getAll(_db, 'sessions');
+async function _backfillSessionSolveCounts(db) {
+    const sessions = await _getAll(db, 'sessions');
     const missingCountSessions = sessions.filter((session) => !Number.isFinite(session?.solveCount));
     if (missingCountSessions.length === 0) return;
 
-    const tx = _db.transaction(['sessions', 'solveChunks'], 'readwrite');
+    const tx = db.transaction(['sessions', 'solveChunks'], 'readwrite');
     const sessionStore = tx.objectStore('sessions');
     const chunkStore = tx.objectStore('solveChunks');
 
@@ -1140,7 +1155,14 @@ export async function replaceAllData(sessions, solves, { onProgress = null } = {
         };
     });
 
-    return _txComplete(tx);
+    await _txComplete(tx);
+    if (typeof localStorage !== 'undefined') {
+        try {
+            localStorage.removeItem(DAILY_STREAK_DAY_COUNTS_CACHE_KEY);
+        } catch (_err) {
+            /* Ignore storage errors */
+        }
+    }
 }
 
 function _chunkTailRange(sessionId, fromChunkIndex) {
@@ -1345,7 +1367,7 @@ async function _mergeSolvesIntoSessionInTransaction(
             && lastChunk.solves.length === expectedLastChunkLen
         ) {
             const lastSolve = lastChunk.solves[lastChunk.solves.length - 1];
-            if (_compareSolvesByTimestamp(lastSolve, incoming[0]) <= 0) {
+            if (_compareSolvesByTimestamp(lastSolve, incoming[0]) < 0) {
                 // Pure tail append: rewrite ONLY from lastChunkIndex onward, zero earlier reads!
                 const tailSolves = lastChunk.solves.concat(incoming);
                 const newTotalCount = existingCount + incoming.length;

@@ -101,6 +101,15 @@ function loadCachedDayCounts() {
     }
 }
 
+export function clearCachedDayCounts() {
+    if (typeof localStorage === 'undefined') return;
+    try {
+        localStorage.removeItem(DAY_COUNTS_CACHE_KEY);
+    } catch (_err) {
+        /* Ignore storage errors */
+    }
+}
+
 function saveCachedDayCounts(dayCounts) {
     if (typeof localStorage === 'undefined') return;
     try {
@@ -189,6 +198,23 @@ export class DailyStreakStore {
         this._inFlightRecorders = new Set();
         this._preInitMutations = [];
         this._persistTimer = 0;
+        this._trackingEnabled = true;
+    }
+
+    setTrackingEnabled(enabled) {
+        const nextEnabled = Boolean(enabled);
+        if (this._trackingEnabled === nextEnabled) return;
+        this._trackingEnabled = nextEnabled;
+        if (!nextEnabled && !this._dayEntriesLoaded && !this._solvesHydrated && this._inFlightRecorders.size === 0) {
+            this._preInitMutations.length = 0;
+        }
+    }
+
+    _shouldIgnoreUnloadedMutation() {
+        return !this._trackingEnabled
+            && !this._dayEntriesLoaded
+            && !this._solvesHydrated
+            && this._inFlightRecorders.size === 0;
     }
 
     _recordMutation(mutation) {
@@ -377,7 +403,7 @@ export class DailyStreakStore {
     }
 
     upsertSolve(solve) {
-        if (!solve?.id) return;
+        if (!solve?.id || this._shouldIgnoreUnloadedMutation()) return;
         const copy = cloneSolve(solve);
         this._recordMutation({ type: 'upsert', solve: copy });
         this._upsertSolveInternal(copy);
@@ -385,7 +411,7 @@ export class DailyStreakStore {
     }
 
     updateSolve(solve) {
-        if (!solve?.id) return;
+        if (!solve?.id || this._shouldIgnoreUnloadedMutation()) return;
         const copy = cloneSolve(solve);
         this._recordMutation({ type: 'update', solve: copy });
         this._updateExistingSolveInternal(copy);
@@ -394,7 +420,7 @@ export class DailyStreakStore {
     updateMovedSolves(solves) {
         // Moving solves between sessions never changes timestamps or daily counts;
         // only update cached solve copies if full solve hydration is active.
-        if (!Array.isArray(solves) || solves.length === 0) return;
+        if (!Array.isArray(solves) || solves.length === 0 || this._shouldIgnoreUnloadedMutation()) return;
         const copies = solves.map((solve) => (solve?.id ? { id: solve.id, sessionId: solve.sessionId } : null)).filter(Boolean);
         if (copies.length === 0) return;
         this._recordMutation({ type: 'move', solves: copies });
@@ -402,6 +428,7 @@ export class DailyStreakStore {
     }
 
     deleteSolve(solveIdOrIds) {
+        if (this._shouldIgnoreUnloadedMutation()) return;
         const solveIds = (Array.isArray(solveIdOrIds) ? solveIdOrIds : [solveIdOrIds]).filter(Boolean);
         if (solveIds.length === 0) return;
         let unknownDeleted = false;

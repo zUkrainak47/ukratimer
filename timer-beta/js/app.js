@@ -3,7 +3,7 @@ import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleFo
 import { OLL_CASE_IDS, PLL_CASE_IDS } from './trainer-case-ids.js?v=2026120904';
 import { sessionManager } from './session.js?v=2026120904';
 import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js?v=2026120904';
-import { buildRollingBestFlags, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js?v=2026120904';
+import { buildRollingBestFlags, buildRollingStatSeries, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js?v=2026120904';
 import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatTimerDisplayTime, getEffectiveTime, getSolvePhaseSplits, normalizePhaseCount, formatDate, formatReadableDate, formatDateTime, parseCustomStatsFilter, parseTimeInputToMs, truncateTimeDisplay } from './utils.js?v=2026120904';
 import { initModal, showSolveDetail, showAverageDetail, showTextDetail, closeModal, closeMoveSessionMenus, customConfirm, customConfirmChoice, customPrompt, getModalSelectionContext, setModalStatNavigator, setModalCloseHandler, setModalStatButtons, armModalGhostClickGuard } from './modal.js?v=2026120904';
 import { applyFtoScramble, applyMegaminxScramble, applyPyraminxScramble, applyScramble, applySquare1Scramble, applySkewbScramble, applyClockScramble, clearCubeDisplay, drawFtoHalfPreview, drawMegaminxFacePreview, drawSquare1, drawClock, initCubeDisplay, updateCubeDisplay, updateLastLayerTopView, updateFtoDisplay, updateMegaminxDisplay, updatePyraminxDisplay, updateSquare1Display, updateSkewbDisplay, updateClockDisplay } from './cube-display.js?v=2026120904';
@@ -269,11 +269,11 @@ function refreshDailyStreakModal() {
     _dailyStreakModalModule?.refreshDailyStreakModal();
 }
 
-function showDailyStreakModal() {
+function showDailyStreakModal(options = undefined) {
     void ensureDailyStreakModalModule()
         .then((mod) => {
             if (document.body.classList.contains('solving')) return;
-            mod.showDailyStreakModal();
+            mod.showDailyStreakModal(options);
         })
         .catch((error) => {
             console.warn('Unable to load daily streak modal:', error);
@@ -550,11 +550,13 @@ function deriveSimpleThemeColors(seedColors) {
     };
 }
 
-let _swUpdateToastShown = false;
+let _swUpdateToastWorker = null;
 
-function showServiceWorkerUpdateToast(registration = null) {
-    if (_swUpdateToastShown || typeof document === 'undefined') return;
-    _swUpdateToastShown = true;
+function showServiceWorkerUpdateToast(registration = null, targetWorker = null) {
+    if (typeof document === 'undefined') return;
+    const workerKey = targetWorker || registration?.waiting || navigator.serviceWorker?.controller || 'controllerchange';
+    if (_swUpdateToastWorker === workerKey) return;
+    _swUpdateToastWorker = workerKey;
 
     const existing = document.getElementById('sw-update-toast');
     if (existing) existing.remove();
@@ -616,25 +618,25 @@ async function registerServiceWorker() {
         const serviceWorkerUrl = new URL('../sw.js?v=2026120904', import.meta.url);
         const registration = await navigator.serviceWorker.register(serviceWorkerUrl);
 
+        if (hadController && registration.waiting) {
+            showServiceWorkerUpdateToast(registration, registration.waiting);
+        }
+
         if (hadController) {
-            if (registration.waiting) {
-                showServiceWorkerUpdateToast(registration);
-            }
-
             navigator.serviceWorker.addEventListener('controllerchange', () => {
-                showServiceWorkerUpdateToast(registration);
-            }, { once: true });
-
-            registration.addEventListener('updatefound', () => {
-                const installing = registration.installing;
-                if (!installing) return;
-                installing.addEventListener('statechange', () => {
-                    if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-                        showServiceWorkerUpdateToast(registration);
-                    }
-                });
+                showServiceWorkerUpdateToast(registration, navigator.serviceWorker.controller);
             });
         }
+
+        registration.addEventListener('updatefound', () => {
+            const installing = registration.installing;
+            if (!installing) return;
+            installing.addEventListener('statechange', () => {
+                if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                    showServiceWorkerUpdateToast(registration, installing);
+                }
+            });
+        });
     } catch (error) {
         console.warn('Service worker registration failed:', error);
     }
@@ -4557,7 +4559,11 @@ function syncPersistentManualEntryMode() {
 
 async function commitSolve(elapsed, penalty = null, { isManual = false, phaseSplits = [], phaseCount = 1 } = {}) {
     syncStatsCacheWithFilteredSolves();
-    const previousStats = statsCache.getStats();
+    const previousStats = {
+        best: {
+            time: statsCache.getBestTime(),
+        },
+    };
     _skipSolveAddedRefresh = true;
     const trainerCase = getCurrentTrainerCase();
     const solve = sessionManager.addSolve(elapsed, currentScramble, isManual, penalty, {
@@ -6696,12 +6702,16 @@ function syncTrainerCasesScrollbarWidth() {
     });
 }
 
+let trainerCasesOpenRequestId = 0;
+
 async function openTrainerCasesModal(trainerId, returnFocusEl = null, {
     initialTab = 'cases',
     preserveHistoryState = false,
 } = {}) {
     if (!trainerCasesOverlayEl || !CASE_TRAINER_CONFIGS[trainerId]) return;
+    const requestId = ++trainerCasesOpenRequestId;
     await ensureTrainerCasesLoaded(trainerId);
+    if (requestId !== trainerCasesOpenRequestId || document.body.classList.contains('solving')) return;
     if (!isTrainerCasesModalOpen()) {
         if (!preserveHistoryState || !adoptHistoryInterceptionState()) pushHistoryState();
     }
@@ -7002,13 +7012,29 @@ function initStorageUpgradeBlockedAlert() {
     }, { once: true });
 }
 
+function scheduleIdleTaskWhenNotSolving(task, { idleTimeout = 2500, fallbackDelay = 1000, retryDelay = 1000 } = {}) {
+    const run = () => {
+        if (document.body?.classList.contains('solving')) {
+            window.setTimeout(() => {
+                scheduleIdleTaskWhenNotSolving(task, { idleTimeout, fallbackDelay: retryDelay, retryDelay });
+            }, retryDelay);
+            return;
+        }
+        task();
+    };
+
+    if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(run, { timeout: idleTimeout });
+    } else {
+        window.setTimeout(run, fallbackDelay);
+    }
+}
+
 function scheduleDeferredServiceWorkerRegistration() {
     const start = () => {
-        if (typeof window.requestIdleCallback === 'function') {
-            window.requestIdleCallback(() => { void registerServiceWorker(); }, { timeout: 2500 });
-        } else {
-            window.setTimeout(() => { void registerServiceWorker(); }, 1000);
-        }
+        scheduleIdleTaskWhenNotSolving(() => {
+            void registerServiceWorker();
+        }, { idleTimeout: 2500, fallbackDelay: 1000 });
     };
 
     if (document.readyState === 'complete') {
@@ -7019,21 +7045,18 @@ function scheduleDeferredServiceWorkerRegistration() {
 }
 
 function scheduleBackgroundDailyStreakHydration() {
-    if (normalizeDailyStreakGoal(settings.get('dailyStreakGoal')) <= 0) return;
+    const isEnabled = normalizeDailyStreakGoal(settings.get('dailyStreakGoal')) > 0;
+    dailyStreakStore.setTrackingEnabled(isEnabled);
+    if (!isEnabled) return;
 
-    const run = () => {
+    scheduleIdleTaskWhenNotSolving(() => {
+        if (normalizeDailyStreakGoal(settings.get('dailyStreakGoal')) <= 0) return;
         void dailyStreakStore.init().then(() => {
             updateDailyStreakUI();
         }).catch((error) => {
             console.warn('Unable to refresh daily streak entries in background:', error);
         });
-    };
-
-    if (typeof window.requestIdleCallback === 'function') {
-        window.requestIdleCallback(run, { timeout: 2000 });
-    } else {
-        window.setTimeout(run, 300);
-    }
+    }, { idleTimeout: 2000, fallbackDelay: 300 });
 }
 
 async function init() {
@@ -7094,6 +7117,8 @@ async function init() {
         void ensureBluetoothTimerInput();
     }
 
+    dailyStreakStore.setTrackingEnabled(normalizeDailyStreakGoal(settings.get('dailyStreakGoal')) > 0);
+
     sessionManager.on('solveAdded', (solve) => {
         dailyStreakStore.upsertSolve(solve);
         refreshSessionList();
@@ -7106,7 +7131,7 @@ async function init() {
     sessionManager.on('solveUpdated', (solve, updateInfo = {}) => {
         dailyStreakStore.updateSolve(solve);
         if (updateInfo.affectsStats !== false) {
-            rebuildStatsCache();
+            updateSolveInStatsCache(solve, updateInfo);
         }
 
         const battleRoundId = battleManager.getLocalSolveRoundId(solve.timestamp);
@@ -7152,7 +7177,7 @@ async function init() {
             syncInspectionSpeechUnlockPromptVisibility();
         }
         if (key === 'newBestPopupEnabled' && !settings.get('newBestPopupEnabled')) clearNewBestAlert();
-        if (key === 'dailyStreakGoal' && normalizeDailyStreakGoal(settings.get('dailyStreakGoal')) > 0) {
+        if (key === 'dailyStreakGoal') {
             scheduleBackgroundDailyStreakHydration();
         }
         if (key === 'statsFilter' || key === 'customFilterDuration' || key === 'showDelta' || key === 'deltaReference' || key === 'theme' || key === 'customThemes' || key.startsWith('graphColor') || key.startsWith('graphLine') || key === 'graphTooltipDateEnabled' || key === 'newBestColor' || key === 'summaryStatsPreset' || key === 'summaryStatsCustom' || key === 'summaryStatsList' || key === 'mainStatsSource' || key.startsWith('solvesTableStat') || key === TIME_TABLE_VERTICAL_GRID_LINES_SETTING || key === 'multiPhaseCount' || key === 'dailyStreakGoal') {
@@ -9779,12 +9804,10 @@ function scheduleLazySettingsPanelInit() {
         };
     }
 
-    const runIdle = () => ensureSettingsPanelInitialized();
-    if (typeof window.requestIdleCallback === 'function') {
-        window.requestIdleCallback(runIdle, { timeout: 2500 });
-    } else {
-        window.setTimeout(runIdle, 1200);
-    }
+    scheduleIdleTaskWhenNotSolving(() => ensureSettingsPanelInitialized(), {
+        idleTimeout: 2500,
+        fallbackDelay: 1200,
+    });
 }
 
 function openSettingsPanel({ isSwitching = false } = {}) {
@@ -11097,6 +11120,45 @@ function rebuildStatsCache() {
     syncStatsCacheWithFilteredSolves(undefined, { force: true });
 }
 
+function updateSolveInStatsCache(solve, updateInfo = {}) {
+    invalidatePhaseSourceTimeColumnWidthCache();
+    const solves = sessionManager.getFilteredSolves();
+    if (!statsCache.matchesSolves(solves)) {
+        syncStatsCacheWithFilteredSolves(solves, { force: true });
+        return;
+    }
+
+    let filteredIndex = -1;
+    const len = solves.length;
+    if (len > 0 && solves[len - 1]?.id === solve?.id) {
+        filteredIndex = len - 1;
+    } else if (
+        Number.isInteger(updateInfo.solveIndex)
+        && updateInfo.solveIndex >= 0
+        && updateInfo.solveIndex < len
+        && solves[updateInfo.solveIndex]?.id === solve?.id
+    ) {
+        filteredIndex = updateInfo.solveIndex;
+    } else {
+        for (let i = len - 1; i >= 0; i -= 1) {
+            if (solves[i]?.id === solve?.id) {
+                filteredIndex = i;
+                break;
+            }
+        }
+    }
+
+    if (filteredIndex === -1) return;
+
+    if (statsCache.updateAt(filteredIndex, solve)) {
+        summaryRowsCache = { signature: '', rows: [] };
+        rollingStatSummaryCache.clear();
+        return;
+    }
+
+    syncStatsCacheWithFilteredSolves(solves, { force: true });
+}
+
 function refreshUI() {
     const solves = syncStatsCacheWithFilteredSolves();
     reconcileSelectedSolveState(solves);
@@ -12055,149 +12117,6 @@ function getMostRecentSummarySolve() {
 }
 
 // ──── Summary Stats ────
-class FenwickTree {
-    constructor(size) {
-        this.size = size;
-        this.tree = new Float64Array(size + 1);
-    }
-
-    add(index, delta) {
-        for (let i = index; i <= this.size; i += i & -i) {
-            this.tree[i] += delta;
-        }
-    }
-}
-
-function sumOfSmallestK(countTree, sumTree, indexToValue, k, totalCount, totalSum) {
-    if (k <= 0) return 0;
-    if (k >= totalCount) return totalSum;
-
-    let idx = 0;
-    let bit = 1;
-    while ((bit << 1) <= countTree.size) bit <<= 1;
-
-    let countSoFar = 0;
-    let sumSoFar = 0;
-
-    while (bit > 0) {
-        const next = idx + bit;
-        if (next <= countTree.size && (countSoFar + countTree.tree[next]) < k) {
-            idx = next;
-            countSoFar += countTree.tree[next];
-            sumSoFar += sumTree.tree[next];
-        }
-        bit >>= 1;
-    }
-
-    const targetIndex = idx + 1;
-    const remaining = k - countSoFar;
-    const pivotValue = indexToValue[targetIndex - 1] ?? 0;
-    return sumSoFar + (remaining * pivotValue);
-}
-
-function computeBestMeanWindow(times, windowSize) {
-    if (times.length < windowSize) return { value: null, index: -1 };
-
-    let sum = 0;
-    let dnfCount = 0;
-    let bestVal = Infinity;
-    let bestIdx = -1;
-
-    for (let i = 0; i < times.length; i++) {
-        const t = times[i];
-        if (t === Infinity) dnfCount++; else sum += t;
-
-        if (i >= windowSize) {
-            const old = times[i - windowSize];
-            if (old === Infinity) dnfCount--; else sum -= old;
-        }
-
-        if (i < windowSize - 1) continue;
-        if (dnfCount > 0) continue;
-
-        const value = sum / windowSize;
-        if (value < bestVal) {
-            bestVal = value;
-            bestIdx = i;
-        }
-    }
-
-    return bestIdx >= 0 ? { value: bestVal, index: bestIdx } : { value: null, index: -1 };
-}
-
-function computeBestAverageWindow(times, windowSize, trim) {
-    if (times.length < windowSize) return { value: null, index: -1 };
-
-    const finiteValues = times.filter(t => t !== Infinity);
-    if (finiteValues.length === 0) return { value: null, index: -1 };
-
-    const indexToValue = Array.from(new Set(finiteValues)).sort((a, b) => a - b);
-    const valueToIndex = new Map(indexToValue.map((value, idx) => [value, idx + 1]));
-
-    const countTree = new FenwickTree(indexToValue.length);
-    const sumTree = new FenwickTree(indexToValue.length);
-
-    let dnfCount = 0;
-    let finiteCount = 0;
-    let finiteSum = 0;
-    let bestVal = Infinity;
-    let bestIdx = -1;
-
-    const addTime = (t) => {
-        if (t === Infinity) {
-            dnfCount++;
-            return;
-        }
-        const index = valueToIndex.get(t);
-        if (!index) return;
-        countTree.add(index, 1);
-        sumTree.add(index, t);
-        finiteCount++;
-        finiteSum += t;
-    };
-
-    const removeTime = (t) => {
-        if (t === Infinity) {
-            dnfCount--;
-            return;
-        }
-        const index = valueToIndex.get(t);
-        if (!index) return;
-        countTree.add(index, -1);
-        sumTree.add(index, -t);
-        finiteCount--;
-        finiteSum -= t;
-    };
-
-    for (let i = 0; i < times.length; i++) {
-        addTime(times[i]);
-
-        if (i >= windowSize) {
-            removeTime(times[i - windowSize]);
-        }
-
-        if (i < windowSize - 1) continue;
-        if (dnfCount > trim) continue;
-
-        const lowTrim = trim;
-        const highTrim = trim - dnfCount;
-        const rightRank = finiteCount - highTrim;
-        const leftRankMinusOne = lowTrim;
-        if (rightRank <= leftRankMinusOne) continue;
-
-        const rightSum = sumOfSmallestK(countTree, sumTree, indexToValue, rightRank, finiteCount, finiteSum);
-        const leftSum = sumOfSmallestK(countTree, sumTree, indexToValue, leftRankMinusOne, finiteCount, finiteSum);
-        const value = (rightSum - leftSum) / (windowSize - (trim * 2));
-
-        if (value < bestVal) {
-            bestVal = value;
-            bestIdx = i;
-        }
-    }
-
-    return bestIdx >= 0 ? { value: bestVal, index: bestIdx } : { value: null, index: -1 };
-}
-
 function getRollingStatSummary(times, statType) {
     if (times === statsCache.getTimes()) {
         return statsCache.getRollingStatSummary(statType);
@@ -12231,18 +12150,16 @@ function getRollingStatSummary(times, statType) {
         return { current, value: nextBest, index: nextBestIndex };
     }
 
-    const full = config.kind === 'mo'
-        ? computeBestMeanWindow(times, config.windowSize)
-        : computeBestAverageWindow(times, config.windowSize, config.trim);
+    const series = buildRollingStatSeries(times, config);
 
     rollingStatSummaryCache.set(statType, {
         timesRef: times,
         lengthComputed: times.length,
-        best: full.value,
-        bestIndex: full.index,
+        best: series.best,
+        bestIndex: series.bestIndex,
     });
 
-    return { current, value: full.value, index: full.index };
+    return { current, value: series.best, index: series.bestIndex };
 }
 
 function findBestRollingStat(times, statType) {
