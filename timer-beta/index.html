@@ -22,56 +22,87 @@
   <!-- <meta name="battle-server-url" content="http://localhost:8081/battle"> -->
   <title>UkraTimer</title>
 
-  <link rel="manifest" href="manifest.webmanifest?v=2026080901">
-  <link rel="apple-touch-icon" href="resources/pwa-icon-180.png?v=2026080901">
+  <link rel="manifest" href="manifest.webmanifest?v=2026120904">
+  <link rel="apple-touch-icon" href="resources/pwa-icon-180.png?v=2026120904">
 
-  <!-- Fonts -->
-  <link rel="preload" href="resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2?v=2026080901" as="font"
+  <!-- Fonts (only critical above-the-fold Latin subsets) -->
+  <link rel="preload" href="resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2?v=2026120904" as="font"
     type="font/woff2" crossorigin>
   <link rel="preload"
-    href="resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2?v=2026080901"
+    href="resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2?v=2026120904"
     as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="css/fonts.css?v=2026080901">
+  <link rel="stylesheet" href="css/fonts.css?v=2026120904">
 
   <!-- Favicon -->
-  <link rel="icon" href="resources/pwa-icon.svg?v=2026080901" type="image/svg+xml">
+  <link rel="icon" href="resources/pwa-icon.svg?v=2026120904" type="image/svg+xml">
 
-  <!-- Preload SVG icon assets to avoid first-open lag -->
-  <link rel="preload" href="resources/comment-off.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/comment.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/calendar-date-off.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/calendar-date.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/clock.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/legend.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/hashtag.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/hashtag-full.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/settings.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/distribution.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/fullscreen.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/restore.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/circle.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/trash.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/search.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/camera-video.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/camera-video-off.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/compress.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/expand.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/distribution-cumulative.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/distribution-normal.svg?v=2026080901" as="image" type="image/svg+xml">
-  <link rel="preload" href="resources/trending-down.svg?v=2026080901" as="image" type="image/svg+xml">
+  <!-- Early cold-boot scramble worker kick: starts generating first WCA scramble in parallel with CSS/JS -->
+  <script>
+    (() => {
+      if (typeof Worker !== 'function') return;
+      const workerTypes = new Set(['333','222','444','555','666','777','pyram','minx','skewb','sq1','clock','fto','cmll','zbll','lsll']);
+      let type = '333';
+      let hasCached = false;
+      try {
+        const rawType = localStorage.getItem('cubetimer_scrambleType');
+        if (rawType) {
+          const parsed = JSON.parse(rawType);
+          if (typeof parsed === 'string' && parsed.trim()) type = parsed.trim().toLowerCase();
+        }
+        const rawQueues = localStorage.getItem('cubetimer_scrambleQueues');
+        if (rawQueues) {
+          const queues = JSON.parse(rawQueues);
+          if (queues && Array.isArray(queues[type]) && queues[type].length > 0) hasCached = true;
+        }
+        if (!hasCached && type === '333') {
+          const rawLegacy = localStorage.getItem('cubetimer_scrambleQueue333');
+          if (rawLegacy) {
+            const legacy = JSON.parse(rawLegacy);
+            if (Array.isArray(legacy) && legacy.length > 0) hasCached = true;
+          }
+        }
+      } catch (_e) {}
+      if (!hasCached && workerTypes.has(type)) {
+        try {
+          window.__ukraScrambleWorkerKind = (type === '444' || type === 'fto') ? 'heavy' : 'fast';
+          window.__ukraScrambleWorker = new Worker(
+            'js/scramblers/scramble-worker.js?v=2026120904&prewarm=' + encodeURIComponent(type)
+          );
+        } catch (_e) {}
+      }
+    })();
+  </script>
+
+  <!-- Critical entry module preload -->
+  <link rel="modulepreload" href="js/app.js?v=2026120904">
+
+  <!-- Prevent flash of hidden overlays while non-critical modal/settings CSS loads asynchronously -->
+  <style>
+    .modal-overlay:not(.active),
+    .settings-overlay:not(.active) {
+      position: fixed;
+      inset: 0;
+      opacity: 0;
+      pointer-events: none;
+    }
+  </style>
 
   <!-- Styles -->
-  <link rel="stylesheet" href="css/variables.css?v=2026080901">
-  <link rel="stylesheet" href="css/base.css?v=2026080901">
-  <link rel="stylesheet" href="css/layout.css?v=2026080901">
-  <link rel="stylesheet" href="css/scramble.css?v=2026080901">
-  <link rel="stylesheet" href="css/timer.css?v=2026080901">
-  <link rel="stylesheet" href="css/stats.css?v=2026080901">
-  <link rel="stylesheet" href="css/cube.css?v=2026080901">
-  <link rel="stylesheet" href="css/graph.css?v=2026080901">
-  <link rel="stylesheet" href="css/modal.css?v=2026080901">
-  <link rel="stylesheet" href="css/battle.css?v=2026080901">
-  <link rel="stylesheet" href="css/settings.css?v=2026080901">
+  <link rel="stylesheet" href="css/variables.css?v=2026120904">
+  <link rel="stylesheet" href="css/base.css?v=2026120904">
+  <link rel="stylesheet" href="css/layout.css?v=2026120904">
+  <link rel="stylesheet" href="css/scramble.css?v=2026120904">
+  <link rel="stylesheet" href="css/timer.css?v=2026120904">
+  <link rel="stylesheet" href="css/stats.css?v=2026120904">
+  <link rel="stylesheet" href="css/cube.css?v=2026120904">
+  <link rel="stylesheet" href="css/graph.css?v=2026120904">
+  <link rel="stylesheet" href="css/battle.css?v=2026120904">
+  <link rel="preload" href="css/modal.css?v=2026120904" as="style" onload="this.onload=null;this.rel='stylesheet'">
+  <link rel="preload" href="css/settings.css?v=2026120904" as="style" onload="this.onload=null;this.rel='stylesheet'">
+  <noscript>
+    <link rel="stylesheet" href="css/modal.css?v=2026120904">
+    <link rel="stylesheet" href="css/settings.css?v=2026120904">
+  </noscript>
 </head>
 
 <body>
@@ -1982,16 +2013,33 @@
         return;
       }
 
-      const analyticsScript = document.createElement('script');
-      analyticsScript.defer = true;
-      analyticsScript.src = 'https://static.cloudflareinsights.com/beacon.min.js';
-      analyticsScript.setAttribute('data-cf-beacon', JSON.stringify({ token }));
-      document.head.appendChild(analyticsScript);
+      const injectAnalytics = () => {
+        const analyticsScript = document.createElement('script');
+        analyticsScript.defer = true;
+        analyticsScript.fetchPriority = 'low';
+        analyticsScript.src = 'https://static.cloudflareinsights.com/beacon.min.js';
+        analyticsScript.setAttribute('data-cf-beacon', JSON.stringify({ token }));
+        document.head.appendChild(analyticsScript);
+      };
+
+      const scheduleAnalytics = () => {
+        if (typeof window.requestIdleCallback === 'function') {
+          window.requestIdleCallback(injectAnalytics, { timeout: 3000 });
+        } else {
+          window.setTimeout(injectAnalytics, 1200);
+        }
+      };
+
+      if (document.readyState === 'complete') {
+        scheduleAnalytics();
+      } else {
+        window.addEventListener('load', scheduleAnalytics, { once: true });
+      }
     })();
   </script>
 
   <!-- App Script -->
-  <script type="module" src="js/app.js?v=2026080901"></script>
+  <script type="module" src="js/app.js?v=2026120904" fetchpriority="high"></script>
 </body>
 
 </html>

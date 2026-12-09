@@ -1,24 +1,241 @@
-import { timer, State as TimerState } from './timer.js?v=2026080901';
-import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getOllCaseSelection, setOllCaseSelection, getPllCaseSelection, setPllCaseSelection, isCurrentScrambleManual, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines, needsCubingWarmup, runCubingWarmup } from './scramble.js?v=2026080901';
-import { PLL_CASES, PLL_CASE_IDS } from './pll-cases.js?v=2026080901';
-import { OLL_CASES, OLL_CASE_IDS } from './oll-cases.js?v=2026080901';
-import { sessionManager } from './session.js?v=2026080901';
-import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js?v=2026080901';
-import { buildRollingBestFlags, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js?v=2026080901';
-import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatTimerDisplayTime, getEffectiveTime, getSolvePhaseSplits, normalizePhaseCount, formatDate, formatReadableDate, formatDateTime, parseCustomStatsFilter, parseTimeInputToMs, truncateTimeDisplay } from './utils.js?v=2026080901';
-import { initModal, showSolveDetail, showAverageDetail, showTextDetail, closeModal, closeMoveSessionMenus, customConfirm, customConfirmChoice, customPrompt, getModalSelectionContext, setModalStatNavigator, setModalCloseHandler, setModalStatButtons, armModalGhostClickGuard } from './modal.js?v=2026080901';
-import { applyFtoScramble, applyMegaminxScramble, applyPyraminxScramble, applyScramble, applySquare1Scramble, applySkewbScramble, applyClockScramble, clearCubeDisplay, drawFtoHalfPreview, drawMegaminxFacePreview, drawSquare1, drawClock, initCubeDisplay, updateCubeDisplay, updateLastLayerTopView, updateFtoDisplay, updateMegaminxDisplay, updatePyraminxDisplay, updateSquare1Display, updateSkewbDisplay, updateClockDisplay } from './cube-display.js?v=2026080901';
-import { initGraph, updateGraph, updateGraphData, setLineVisibility, getLineVisibility, applyAction, graphEvents, getGraphLineDefinitions, setGraphViewMode } from './graph.js?v=2026080901';
-import { closeTimeDistributionModal, initTimeDistributionModal, isTimeDistributionModalOpen, refreshTimeDistributionData, refreshTimeDistributionTheme, showTimeDistributionModal } from './distribution.js?v=2026080901';
-import { closeDailyStreakModal, initDailyStreakModal, isDailyStreakModalOpen, refreshDailyStreakModal, showDailyStreakModal } from './daily-streak-modal.js?v=2026080901';
-import { exportAll, importAll, isCsTimerFormat, importCsTimer, exportCsTimer, importSessionCsv, isTwistyTimerOtherTimersCsvFormat, TWISTY_TIMER_OTHER_TIMERS_EXPORT_MESSAGE, IMPORT_MODE_MERGE, IMPORT_MODE_REWRITE, load, save } from './storage.js?v=2026080901';
-import { connectGoogleDrive, consumeAuthSession, exportBackupToGoogleDrive, getGoogleDriveBackupInfo, hasGoogleDriveSession, importBackupFromGoogleDrive, isGoogleDriveSyncConfigured, restoreGoogleDriveSession, signOutOfGoogleDrive } from './google-drive-sync.js?v=2026080901';
-import { dailyStreakStore, normalizeDailyStreakGoal } from './streaks.js?v=2026080901';
-import { bluetoothTimerInput, BluetoothTimerState } from './hardware-bluetooth-timer.js?v=2026080901';
-import { stackmatInput } from './hardware-stackmat.js?v=2026080901';
-import { isHardwareTimeEntryMode, isTypingTimeEntryMode, normalizeTimeEntryMode, TIME_ENTRY_MODE_BLUETOOTH, TIME_ENTRY_MODE_STACKMAT, TIME_ENTRY_MODE_TIMER } from './time-entry.js?v=2026080901';
-import { battleManager } from './battle.js?v=2026080901';
-import { CHANGELOG_ENTRIES, LATEST_CHANGELOG_ENTRY_ID } from './changelog.js?v=2026080901';
+import { timer, State as TimerState } from './timer.js?v=2026120904';
+import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getOllCaseSelection, setOllCaseSelection, getPllCaseSelection, setPllCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines, needsCubingWarmup, runCubingWarmup } from './scramble.js?v=2026120904';
+import { OLL_CASE_IDS, PLL_CASE_IDS } from './trainer-case-ids.js?v=2026120904';
+import { sessionManager } from './session.js?v=2026120904';
+import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js?v=2026120904';
+import { buildRollingBestFlags, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js?v=2026120904';
+import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatTimerDisplayTime, getEffectiveTime, getSolvePhaseSplits, normalizePhaseCount, formatDate, formatReadableDate, formatDateTime, parseCustomStatsFilter, parseTimeInputToMs, truncateTimeDisplay } from './utils.js?v=2026120904';
+import { initModal, showSolveDetail, showAverageDetail, showTextDetail, closeModal, closeMoveSessionMenus, customConfirm, customConfirmChoice, customPrompt, getModalSelectionContext, setModalStatNavigator, setModalCloseHandler, setModalStatButtons, armModalGhostClickGuard } from './modal.js?v=2026120904';
+import { applyFtoScramble, applyMegaminxScramble, applyPyraminxScramble, applyScramble, applySquare1Scramble, applySkewbScramble, applyClockScramble, clearCubeDisplay, drawFtoHalfPreview, drawMegaminxFacePreview, drawSquare1, drawClock, initCubeDisplay, updateCubeDisplay, updateLastLayerTopView, updateFtoDisplay, updateMegaminxDisplay, updatePyraminxDisplay, updateSquare1Display, updateSkewbDisplay, updateClockDisplay } from './cube-display.js?v=2026120904';
+import { initGraph, updateGraph, updateGraphData, setLineVisibility, getLineVisibility, applyAction, graphEvents, getGraphLineDefinitions, setGraphViewMode } from './graph.js?v=2026120904';
+import { load, save } from './storage-kv.js?v=2026120904';
+import { connectGoogleDrive, consumeAuthSession, exportBackupToGoogleDrive, getGoogleDriveBackupInfo, hasGoogleDriveSession, importBackupFromGoogleDrive, isGoogleDriveSyncConfigured, restoreGoogleDriveSession, signOutOfGoogleDrive } from './google-drive-sync.js?v=2026120904';
+import { dailyStreakStore, normalizeDailyStreakGoal } from './streaks.js?v=2026120904';
+import { isHardwareTimeEntryMode, isTypingTimeEntryMode, normalizeTimeEntryMode, TIME_ENTRY_MODE_BLUETOOTH, TIME_ENTRY_MODE_STACKMAT, TIME_ENTRY_MODE_TIMER } from './time-entry.js?v=2026120904';
+import { battleManager } from './battle.js?v=2026120904';
+import { CHANGELOG_ENTRIES, LATEST_CHANGELOG_ENTRY_ID } from './changelog.js?v=2026120904';
+
+const IMPORT_MODE_REWRITE = 'rewrite';
+const IMPORT_MODE_MERGE = 'merge';
+const BluetoothTimerState = Object.freeze({
+    DISCONNECT: 0,
+    GET_SET: 1,
+    HANDS_OFF: 2,
+    RUNNING: 3,
+    STOPPED: 4,
+    IDLE: 5,
+    HANDS_ON: 6,
+    FINISHED: 7,
+    INSPECTION: 8,
+    GAN_RESET: 9,
+});
+
+// Lazy-loaded heavy modules (backup import/export, OLL/PLL case tables, hardware timers, modals)
+let _storageModulePromise = null;
+function ensureStorageModule() {
+    if (!_storageModulePromise) {
+        _storageModulePromise = import('./storage.js?v=2026120904');
+    }
+    return _storageModulePromise;
+}
+
+let _ollCasesModulePromise = null;
+let _pllCasesModulePromise = null;
+async function ensureTrainerCasesLoaded(trainerId) {
+    if (trainerId === 'oll') {
+        if (!_ollCasesModulePromise) {
+            _ollCasesModulePromise = import('./oll-cases.js?v=2026120904');
+        }
+        const mod = await _ollCasesModulePromise;
+        CASE_TRAINER_CONFIGS.oll.cases = mod.OLL_CASES;
+        return mod.OLL_CASES;
+    }
+    if (trainerId === 'pll') {
+        if (!_pllCasesModulePromise) {
+            _pllCasesModulePromise = import('./pll-cases.js?v=2026120904');
+        }
+        const mod = await _pllCasesModulePromise;
+        CASE_TRAINER_CONFIGS.pll.cases = mod.PLL_CASES;
+        return mod.PLL_CASES;
+    }
+    return [];
+}
+
+let _stackmatInput = null;
+let _stackmatInputPromise = null;
+let _stackmatWired = false;
+let _bluetoothTimerInput = null;
+let _bluetoothTimerInputPromise = null;
+let _bluetoothTimerWired = false;
+
+async function ensureStackmatInput() {
+    if (!_stackmatInput) {
+        if (!_stackmatInputPromise) {
+            _stackmatInputPromise = import('./hardware-stackmat.js?v=2026120904').then((mod) => {
+                _stackmatInput = mod.stackmatInput;
+                return _stackmatInput;
+            });
+        }
+        await _stackmatInputPromise;
+    }
+    if (!_stackmatWired && _stackmatInput) {
+        _stackmatWired = true;
+        _stackmatInput.on('connected', () => {
+            resetStackmatSession({ preserveStreamConnected: true });
+            if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_STACKMAT) {
+                refreshHardwareInputStatus();
+                void syncStackmatDeviceControls();
+            }
+        });
+        _stackmatInput.on('disconnected', () => {
+            resetStackmatSession({ preserveStreamConnected: false });
+            if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_STACKMAT) {
+                setHardwareInputStatus('Stackmat microphone disconnected.', {
+                    mode: TIME_ENTRY_MODE_STACKMAT,
+                    connected: false,
+                    error: false,
+                    busy: false,
+                });
+                void syncStackmatDeviceControls();
+            }
+        });
+        _stackmatInput.on('packet', handleStackmatPacket);
+    }
+    return _stackmatInput;
+}
+
+async function ensureBluetoothTimerInput() {
+    if (!_bluetoothTimerInput) {
+        if (!_bluetoothTimerInputPromise) {
+            _bluetoothTimerInputPromise = import('./hardware-bluetooth-timer.js?v=2026120904').then((mod) => {
+                _bluetoothTimerInput = mod.bluetoothTimerInput;
+                return _bluetoothTimerInput;
+            });
+        }
+        await _bluetoothTimerInputPromise;
+    }
+    if (!_bluetoothTimerWired && _bluetoothTimerInput) {
+        _bluetoothTimerWired = true;
+        _bluetoothTimerInput.setMacPromptHandler(async ({
+            message,
+            defaultValue = '',
+            title = 'Bluetooth timer MAC address',
+            placeholder = '',
+        } = {}) => customPrompt(message, defaultValue, 17, title, placeholder));
+        _bluetoothTimerInput.on('connected', (info) => {
+            resetBluetoothSession();
+            if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_BLUETOOTH) {
+                setHardwareInputStatus(`${info?.name || 'Bluetooth timer'} connected.`, {
+                    mode: TIME_ENTRY_MODE_BLUETOOTH,
+                    connected: true,
+                    error: false,
+                    busy: false,
+                    deviceName: info?.name || '',
+                });
+            }
+        });
+        _bluetoothTimerInput.on('disconnected', ({ expected } = {}) => {
+            resetBluetoothSession();
+            if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_BLUETOOTH) {
+                setHardwareInputStatus(
+                    expected
+                        ? 'Bluetooth timer disconnected.'
+                        : 'Bluetooth timer disconnected. Press Reconnect to pair again.',
+                    {
+                        mode: TIME_ENTRY_MODE_BLUETOOTH,
+                        connected: false,
+                        error: !expected,
+                        busy: false,
+                    },
+                );
+            }
+            if (expected === false) {
+                showHardwareTimerAlert('Bluetooth timer disconnected', { isError: true, duration: 3000 });
+            }
+        });
+        _bluetoothTimerInput.on('event', handleBluetoothTimerEvent);
+    }
+    return _bluetoothTimerInput;
+}
+
+// Lazy-loaded heavy modal modules (loaded on first open so cold boot stays minimal)
+let _distributionModule = null;
+let _distributionModulePromise = null;
+let _distributionInitialized = false;
+let _dailyStreakModalModule = null;
+let _dailyStreakModalPromise = null;
+let _dailyStreakModalInitialized = false;
+let _dailyStreakModalInitOptions = null;
+
+async function ensureDistributionModule() {
+    if (!_distributionModule) {
+        if (!_distributionModulePromise) {
+            _distributionModulePromise = import('./distribution.js?v=2026120904').then((mod) => {
+                _distributionModule = mod;
+                return mod;
+            });
+        }
+        await _distributionModulePromise;
+    }
+    if (!_distributionInitialized) {
+        _distributionModule.initTimeDistributionModal();
+        _distributionInitialized = true;
+    }
+    return _distributionModule;
+}
+
+function isTimeDistributionModalOpen() {
+    return Boolean(_distributionModule?.isTimeDistributionModalOpen());
+}
+
+function closeTimeDistributionModal(options) {
+    _distributionModule?.closeTimeDistributionModal(options);
+}
+
+function refreshTimeDistributionData(solves, options) {
+    _distributionModule?.refreshTimeDistributionData(solves, options);
+}
+
+function refreshTimeDistributionTheme() {
+    _distributionModule?.refreshTimeDistributionTheme();
+}
+
+function showTimeDistributionModal(solves, options) {
+    void ensureDistributionModule().then((mod) => mod.showTimeDistributionModal(solves, options));
+}
+
+async function ensureDailyStreakModalModule() {
+    if (!_dailyStreakModalModule) {
+        if (!_dailyStreakModalPromise) {
+            _dailyStreakModalPromise = import('./daily-streak-modal.js?v=2026120904').then((mod) => {
+                _dailyStreakModalModule = mod;
+                return mod;
+            });
+        }
+        await _dailyStreakModalPromise;
+    }
+    if (!_dailyStreakModalInitialized) {
+        _dailyStreakModalModule.initDailyStreakModal(_dailyStreakModalInitOptions || {});
+        _dailyStreakModalInitialized = true;
+    }
+    return _dailyStreakModalModule;
+}
+
+function isDailyStreakModalOpen() {
+    return Boolean(_dailyStreakModalModule?.isDailyStreakModalOpen());
+}
+
+function closeDailyStreakModal(options) {
+    _dailyStreakModalModule?.closeDailyStreakModal(options);
+}
+
+function refreshDailyStreakModal() {
+    _dailyStreakModalModule?.refreshDailyStreakModal();
+}
+
+function showDailyStreakModal() {
+    void ensureDailyStreakModalModule().then((mod) => mod.showDailyStreakModal());
+}
 
 let currentScramble = '';
 let scrambleUiRequestId = 0;
@@ -291,13 +508,81 @@ function deriveSimpleThemeColors(seedColors) {
     };
 }
 
+let _swUpdateToastShown = false;
+
+function showServiceWorkerUpdateToast(registration = null) {
+    if (_swUpdateToastShown || typeof document === 'undefined') return;
+    _swUpdateToastShown = true;
+
+    const existing = document.getElementById('sw-update-toast');
+    if (existing) existing.remove();
+
+    const toast = document.createElement('div');
+    toast.id = 'sw-update-toast';
+    toast.className = 'sw-update-toast';
+    toast.setAttribute('role', 'status');
+    toast.setAttribute('aria-live', 'polite');
+    toast.dataset.noTimerStart = 'true';
+
+    const label = document.createElement('span');
+    label.className = 'sw-update-toast-label';
+    label.textContent = 'Update ready';
+
+    const reloadBtn = document.createElement('button');
+    reloadBtn.type = 'button';
+    reloadBtn.className = 'sw-update-toast-reload';
+    reloadBtn.textContent = 'Reload';
+    reloadBtn.addEventListener('click', () => {
+        if (registration?.waiting) {
+            registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+        }
+        window.location.reload();
+    });
+
+    const dismissBtn = document.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.className = 'sw-update-toast-dismiss';
+    dismissBtn.setAttribute('aria-label', 'Dismiss update notice');
+    dismissBtn.textContent = '✕';
+    dismissBtn.addEventListener('click', () => {
+        toast.classList.remove('visible');
+        window.setTimeout(() => toast.remove(), 220);
+    });
+
+    toast.append(label, reloadBtn, dismissBtn);
+    document.body.appendChild(toast);
+    window.requestAnimationFrame(() => toast.classList.add('visible'));
+}
+
 async function registerServiceWorker() {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
     if (window.location?.protocol === 'file:') return;
 
+    const hadController = Boolean(navigator.serviceWorker.controller);
+
     try {
-        const serviceWorkerUrl = new URL('../sw.js?v=2026080901', import.meta.url);
-        await navigator.serviceWorker.register(serviceWorkerUrl);
+        const serviceWorkerUrl = new URL('../sw.js?v=2026120904', import.meta.url);
+        const registration = await navigator.serviceWorker.register(serviceWorkerUrl);
+
+        if (hadController) {
+            if (registration.waiting) {
+                showServiceWorkerUpdateToast(registration);
+            }
+
+            navigator.serviceWorker.addEventListener('controllerchange', () => {
+                showServiceWorkerUpdateToast(registration);
+            }, { once: true });
+
+            registration.addEventListener('updatefound', () => {
+                const installing = registration.installing;
+                if (!installing) return;
+                installing.addEventListener('statechange', () => {
+                    if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                        showServiceWorkerUpdateToast(registration);
+                    }
+                });
+            });
+        }
     } catch (error) {
         console.warn('Service worker registration failed:', error);
     }
@@ -704,6 +989,7 @@ async function exportCsTimerFile({
     persistCheckpoint = false,
 } = {}) {
     return runSerializedAutoExportOperation(async () => {
+        const { exportCsTimer } = await ensureStorageModule();
         const data = await exportCsTimer();
         const effectiveSolveSequence = solveSequence == null
             ? getAutoExportSolveSequence()
@@ -742,6 +1028,7 @@ async function exportGoogleDriveBackupAndPersistCheckpoint(
             throw new Error('Google Drive needs permission again. Reconnect your account to continue.');
         }
 
+        const { exportAll } = await ensureStorageModule();
         const data = await exportAll();
         const effectiveSolveSequence = solveSequence == null
             ? getAutoExportSolveSequence()
@@ -2956,8 +3243,8 @@ function getHardwareModeLabel(mode = getSelectedTimeEntryMode()) {
 }
 
 function getActiveHardwareInput(mode = getSelectedTimeEntryMode()) {
-    if (mode === TIME_ENTRY_MODE_STACKMAT) return stackmatInput;
-    if (mode === TIME_ENTRY_MODE_BLUETOOTH) return bluetoothTimerInput;
+    if (mode === TIME_ENTRY_MODE_STACKMAT) return _stackmatInput;
+    if (mode === TIME_ENTRY_MODE_BLUETOOTH) return _bluetoothTimerInput;
     return null;
 }
 
@@ -3037,8 +3324,10 @@ async function syncStackmatDeviceControls() {
 
     let devices = [];
     let hasError = false;
+    let stackmat = null;
     try {
-        devices = await stackmatInput.listInputDevices();
+        stackmat = await ensureStackmatInput();
+        devices = await stackmat.listInputDevices();
     } catch {
         hasError = true;
     }
@@ -3065,7 +3354,7 @@ async function syncStackmatDeviceControls() {
         status.textContent = 'Could not list microphones. Connect once to grant audio permission, then try again.';
     } else if (devices.length === 0) {
         status.textContent = 'No microphones found yet. Connect once to grant audio permission if needed.';
-    } else if (stackmatInput.isConnected()) {
+    } else if (stackmat?.isConnected?.()) {
         status.textContent = 'Choose the Stackmat microphone. Changing it reconnects the audio input.';
     } else {
         status.textContent = 'Choose the audio input used for the Stackmat signal.';
@@ -4250,11 +4539,12 @@ async function commitSolve(elapsed, penalty = null, { isManual = false, phaseSpl
         }
     }
     statsCache.append(solve);
+    const nextScramblePromise = loadNewScramble();
     syncStatsCacheWithFilteredSolves();
     const currentStats = statsCache.getStats();
     maybeShowNewBestAlert(previousStats, currentStats);
     refreshUI();
-    await loadNewScramble();
+    await nextScramblePromise;
 }
 
 async function submitManualTimeEntry({ closeEntry = false } = {}) {
@@ -5853,28 +6143,28 @@ function initScramblePreviewModal() {
 }
 
 const CASE_TRAINER_CONFIGS = Object.freeze({
-    oll: Object.freeze({
+    oll: {
         label: 'OLL',
         scrambleType: 'll',
         greyNonYellow: true,
         groupByCategory: true,
         hideCaseNames: true,
-        cases: OLL_CASES,
+        cases: [],
         caseIds: OLL_CASE_IDS,
         getSelection: getOllCaseSelection,
         setSelection: setOllCaseSelection,
-    }),
-    pll: Object.freeze({
+    },
+    pll: {
         label: 'PLL',
         scrambleType: 'pll',
         greyNonYellow: false,
         groupByCategory: false,
         hideCaseNames: false,
-        cases: PLL_CASES,
+        cases: [],
         caseIds: PLL_CASE_IDS,
         getSelection: getPllCaseSelection,
         setSelection: setPllCaseSelection,
-    }),
+    },
 });
 
 const TRAINER_CASE_GROUP_ORDER = Object.freeze([
@@ -6239,7 +6529,7 @@ function syncTrainerCasesModalCount(selectedCount = getTrainerCasesModalDraftSel
     const countEl = getEl('trainer-cases-count');
     const saveButton = getEl('trainer-cases-save');
 
-    if (countEl) countEl.textContent = `${selectedCount} of ${config.cases.length} selected`;
+    if (countEl) countEl.textContent = `${selectedCount} of ${config.caseIds.length} selected`;
     if (saveButton) {
         saveButton.disabled = selectedCount === 0;
         saveButton.textContent = getSelectedScrambleType() === config.scrambleType
@@ -6354,11 +6644,12 @@ function syncTrainerCasesScrollbarWidth() {
     });
 }
 
-function openTrainerCasesModal(trainerId, returnFocusEl = null, {
+async function openTrainerCasesModal(trainerId, returnFocusEl = null, {
     initialTab = 'cases',
     preserveHistoryState = false,
 } = {}) {
     if (!trainerCasesOverlayEl || !CASE_TRAINER_CONFIGS[trainerId]) return;
+    await ensureTrainerCasesLoaded(trainerId);
     if (!isTrainerCasesModalOpen()) {
         if (!preserveHistoryState || !adoptHistoryInterceptionState()) pushHistoryState();
     }
@@ -6658,10 +6949,44 @@ function initStorageUpgradeBlockedAlert() {
     }, { once: true });
 }
 
+function scheduleDeferredServiceWorkerRegistration() {
+    const start = () => {
+        if (typeof window.requestIdleCallback === 'function') {
+            window.requestIdleCallback(() => { void registerServiceWorker(); }, { timeout: 2500 });
+        } else {
+            window.setTimeout(() => { void registerServiceWorker(); }, 1000);
+        }
+    };
+
+    if (document.readyState === 'complete') {
+        start();
+    } else {
+        window.addEventListener('load', start, { once: true });
+    }
+}
+
+function scheduleBackgroundDailyStreakHydration() {
+    if (normalizeDailyStreakGoal(settings.get('dailyStreakGoal')) <= 0) return;
+
+    const run = () => {
+        void dailyStreakStore.init().then(() => {
+            updateDailyStreakUI();
+        }).catch((error) => {
+            console.warn('Unable to refresh daily streak entries in background:', error);
+        });
+    };
+
+    if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(run, { timeout: 2000 });
+    } else {
+        window.setTimeout(run, 300);
+    }
+}
+
 async function init() {
     initStorageUpgradeBlockedAlert();
     initInspectionSpeechUnlockState();
-    void registerServiceWorker();
+    scheduleDeferredServiceWorkerRegistration();
     const sessionInitPromise = sessionManager.init();
     initCubeDisplay(document.getElementById('cube-canvas'));
     initScramblePreviewModal();
@@ -6669,15 +6994,17 @@ async function init() {
     populateScrambleTypeMenus();
     void preloadScrambleEngines();
     await sessionInitPromise;
-    await dailyStreakStore.init();
     await syncScrambleTypeWithActiveSession();
     const shouldLoadInitialScramble = !syncInitialScrambleUI();
+    if (shouldLoadInitialScramble) {
+        // Kick off initial scramble immediately without waiting for secondary UI/modal wiring
+        void loadNewScramble();
+    }
     initModal();
-    initTimeDistributionModal();
-    initDailyStreakModal({
+    _dailyStreakModalInitOptions = {
         requestHistoryState: pushHistoryState,
         dismissHistoryState: backToDismiss,
-    });
+    };
     setModalStatNavigator(openShortcutStatDetail);
     initShortcutTooltips();
     syncModalStatNavigation();
@@ -6708,66 +7035,11 @@ async function init() {
         }
     });
 
-    bluetoothTimerInput.setMacPromptHandler(async ({
-        message,
-        defaultValue = '',
-        title = 'Bluetooth timer MAC address',
-        placeholder = '',
-    } = {}) => customPrompt(message, defaultValue, 17, title, placeholder));
-
-    stackmatInput.on('connected', () => {
-        resetStackmatSession({ preserveStreamConnected: true });
-        if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_STACKMAT) {
-            refreshHardwareInputStatus();
-            void syncStackmatDeviceControls();
-        }
-    });
-    stackmatInput.on('disconnected', () => {
-        resetStackmatSession({ preserveStreamConnected: false });
-        if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_STACKMAT) {
-            setHardwareInputStatus('Stackmat microphone disconnected.', {
-                mode: TIME_ENTRY_MODE_STACKMAT,
-                connected: false,
-                error: false,
-                busy: false,
-            });
-            void syncStackmatDeviceControls();
-        }
-    });
-    stackmatInput.on('packet', handleStackmatPacket);
-
-    bluetoothTimerInput.on('connected', (info) => {
-        resetBluetoothSession();
-        if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_BLUETOOTH) {
-            setHardwareInputStatus(`${info?.name || 'Bluetooth timer'} connected.`, {
-                mode: TIME_ENTRY_MODE_BLUETOOTH,
-                connected: true,
-                error: false,
-                busy: false,
-                deviceName: info?.name || '',
-            });
-        }
-    });
-    bluetoothTimerInput.on('disconnected', ({ expected } = {}) => {
-        resetBluetoothSession();
-        if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_BLUETOOTH) {
-            setHardwareInputStatus(
-                expected
-                    ? 'Bluetooth timer disconnected.'
-                    : 'Bluetooth timer disconnected. Press Reconnect to pair again.',
-                {
-                    mode: TIME_ENTRY_MODE_BLUETOOTH,
-                    connected: false,
-                    error: !expected,
-                    busy: false,
-                },
-            );
-        }
-        if (expected === false) {
-            showHardwareTimerAlert('Bluetooth timer disconnected', { isError: true, duration: 3000 });
-        }
-    });
-    bluetoothTimerInput.on('event', handleBluetoothTimerEvent);
+    if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_STACKMAT) {
+        void ensureStackmatInput();
+    } else if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_BLUETOOTH) {
+        void ensureBluetoothTimerInput();
+    }
 
     sessionManager.on('solveAdded', (solve) => {
         dailyStreakStore.upsertSolve(solve);
@@ -6801,9 +7073,7 @@ async function init() {
     });
     sessionManager.on('solveMoved', ({ solve, solves } = {}) => {
         const movedSolves = Array.isArray(solves) ? solves : (solve ? [solve] : []);
-        movedSolves.forEach((movedSolve) => {
-            dailyStreakStore.upsertSolve(movedSolve);
-        });
+        dailyStreakStore.updateMovedSolves(movedSolves);
         if (window._isBulkAction) return;
         refreshSessionList();
         rebuildStatsCache();
@@ -6829,6 +7099,9 @@ async function init() {
             syncInspectionSpeechUnlockPromptVisibility();
         }
         if (key === 'newBestPopupEnabled' && !settings.get('newBestPopupEnabled')) clearNewBestAlert();
+        if (key === 'dailyStreakGoal' && normalizeDailyStreakGoal(settings.get('dailyStreakGoal')) > 0) {
+            scheduleBackgroundDailyStreakHydration();
+        }
         if (key === 'statsFilter' || key === 'customFilterDuration' || key === 'showDelta' || key === 'deltaReference' || key === 'theme' || key === 'customThemes' || key.startsWith('graphColor') || key.startsWith('graphLine') || key === 'graphTooltipDateEnabled' || key === 'newBestColor' || key === 'summaryStatsPreset' || key === 'summaryStatsCustom' || key === 'summaryStatsList' || key === 'mainStatsSource' || key.startsWith('solvesTableStat') || key === TIME_TABLE_VERTICAL_GRID_LINES_SETTING || key === 'multiPhaseCount' || key === 'dailyStreakGoal') {
             if (key === 'statsFilter' || key === 'customFilterDuration') rebuildStatsCache();
             if (key === 'summaryStatsPreset' || key === 'summaryStatsCustom' || key === 'summaryStatsList') {
@@ -6907,7 +7180,7 @@ async function init() {
     rebuildStatsCache();
     refreshHardwareInputStatus();
     refreshUI();
-    initSettingsPanel();
+    scheduleLazySettingsPanelInit();
     initScrambleGeneratorControls();
     initChangelogControls();
     void syncCameraBackgroundMode();
@@ -6935,40 +7208,29 @@ async function init() {
     syncPersistentManualEntryMode();
     initKeyboardShortcuts();
     initTimerClick();
-    window.addEventListener('resize', scheduleViewportLayoutSync);
-    window.addEventListener('resize', syncMobileSummaryDisplays);
-    window.addEventListener('resize', syncDesktopTimerInfoPills);
-    window.addEventListener('resize', syncTimerPopupStacking);
-    window.addEventListener('resize', syncSessionInfoPlacement);
-    window.addEventListener('resize', () => renderSolvesTable());
-    window.addEventListener('orientationchange', scheduleViewportLayoutSync);
-    window.addEventListener('orientationchange', syncMobileSummaryDisplays);
-    window.addEventListener('orientationchange', syncDesktopTimerInfoPills);
-    window.addEventListener('orientationchange', syncTimerPopupStacking);
-    window.addEventListener('orientationchange', syncSessionInfoPlacement);
-    window.addEventListener('online', startCubingWarmupIfNeeded);
-    scheduleViewportLayoutSync();
-    if (shouldLoadInitialScramble) {
-        const startInitialScrambleLoad = () => {
-            window.requestAnimationFrame(() => {
-                window.requestAnimationFrame(() => {
-                    void loadNewScramble().finally(() => {
-                        startCubingWarmupIfNeeded();
-                    });
-                });
+    let _viewportResizeRafId = 0;
+    let _resizeTableTimerId = 0;
+    const handleViewportResize = () => {
+        if (!_viewportResizeRafId) {
+            _viewportResizeRafId = window.requestAnimationFrame(() => {
+                _viewportResizeRafId = 0;
+                scheduleViewportLayoutSync();
+                syncMobileSummaryDisplays();
+                syncDesktopTimerInfoPills();
+                syncTimerPopupStacking();
+                syncSessionInfoPlacement();
             });
-        };
-
-        if (getSelectedScrambleType() === '333') {
-            startInitialScrambleLoad();
-        } else {
-            window.setTimeout(startInitialScrambleLoad, INITIAL_NON_333_STARTUP_SCRAMBLE_DELAY_MS);
         }
-    } else {
-        window.requestAnimationFrame(() => {
-            startCubingWarmupIfNeeded();
-        });
-    }
+        window.clearTimeout(_resizeTableTimerId);
+        _resizeTableTimerId = window.setTimeout(() => {
+            _resizeTableTimerId = 0;
+            renderSolvesTable();
+        }, 80);
+    };
+    window.addEventListener('resize', handleViewportResize, { passive: true });
+    window.addEventListener('orientationchange', handleViewportResize, { passive: true });
+    scheduleViewportLayoutSync();
+    scheduleBackgroundDailyStreakHydration();
 
     graphEvents.on('nodeClick', (payload) => {
         const interaction = typeof payload === 'number' ? { idx: payload } : payload;
@@ -7685,12 +7947,12 @@ function renderScrambleSubsetOptions(menuEl, puzzleId = '') {
             const selectedCount = config.getSelection().length;
             configureButton.setAttribute(
                 'aria-label',
-                `Edit ${config.label} cases, ${selectedCount} of ${config.cases.length} selected`,
+                `Edit ${config.label} cases, ${selectedCount} of ${config.caseIds.length} selected`,
             );
             configureButton.title = `Edit ${config.label} cases`;
 
             const countEl = document.createElement('span');
-            countEl.textContent = `${selectedCount}/${config.cases.length}`;
+            countEl.textContent = `${selectedCount}/${config.caseIds.length}`;
 
             const indicatorEl = document.createElement('span');
             indicatorEl.className = 'scramble-case-count-indicator';
@@ -8166,10 +8428,16 @@ async function loadNewScramble() {
         return '';
     }
 
+    const requestedType = getSelectedScrambleType();
+    const isInitializingHeavySolver = isScrambleTypeInitializingSolver(requestedType);
+    const loadingLabel = isInitializingHeavySolver
+        ? `Initializing ${getScrambleGeneratorTypeLabel(requestedType)} solver...`
+        : 'Generating...';
+
     let loadingTimer = window.setTimeout(() => {
         if (requestId !== scrambleUiRequestId) return;
         clearStructuredScrambleLayout(el);
-        el.textContent = 'Generating...';
+        el.textContent = loadingLabel;
         el.classList.add('loading');
     }, 120);
 
@@ -9429,7 +9697,45 @@ function showSettingsPanelAlongsideThemeCustomization() {
     return true;
 }
 
+let _settingsPanelInitialized = false;
+
+function ensureSettingsPanelInitialized() {
+    if (_settingsPanelInitialized) return;
+    _settingsPanelInitialized = true;
+    initSettingsPanel();
+}
+
+function scheduleLazySettingsPanelInit() {
+    const hasOAuthReturn = Boolean(
+        window.location.search.includes('auth_success')
+        || window.location.search.includes('auth_error')
+        || window.location.hash.includes('auth_session')
+    );
+
+    if (hasOAuthReturn) {
+        ensureSettingsPanelInitialized();
+        return;
+    }
+
+    const settingsBtn = document.getElementById('btn-settings');
+    if (settingsBtn) {
+        settingsBtn.onclick = () => {
+            ensureSettingsPanelInitialized();
+            openSettingsPanel();
+            settingsBtn.blur();
+        };
+    }
+
+    const runIdle = () => ensureSettingsPanelInitialized();
+    if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(runIdle, { timeout: 2500 });
+    } else {
+        window.setTimeout(runIdle, 1200);
+    }
+}
+
 function openSettingsPanel({ isSwitching = false } = {}) {
+    ensureSettingsPanelInitialized();
     if (!settingsOverlayEl) return false;
     if (!settingsOverlayEl.classList.contains('active') && !canOpenSettingsPanel()) return false;
 
@@ -9913,7 +10219,7 @@ function getDefaultHardwareStatusMessage(mode = getSelectedTimeEntryMode()) {
     }
 
     if (mode === TIME_ENTRY_MODE_BLUETOOTH) {
-        const info = bluetoothTimerInput.getConnectionInfo();
+        const info = _bluetoothTimerInput?.getConnectionInfo?.();
         return info?.name
             ? `${info.name} connected.`
             : 'Connect a supported GAN/QiYi Bluetooth timer.';
@@ -9942,8 +10248,8 @@ function refreshHardwareInputStatus() {
 
 async function disconnectHardwareInput(mode, { emitDisconnected = false } = {}) {
     if (mode === TIME_ENTRY_MODE_STACKMAT) {
-        if (stackmatInput.isConnected()) {
-            stackmatInput.disconnect();
+        if (_stackmatInput?.isConnected?.()) {
+            _stackmatInput.disconnect();
         } else {
             resetStackmatSession({ preserveStreamConnected: false });
         }
@@ -9951,8 +10257,8 @@ async function disconnectHardwareInput(mode, { emitDisconnected = false } = {}) 
     }
 
     if (mode === TIME_ENTRY_MODE_BLUETOOTH) {
-        if (bluetoothTimerInput.isConnected()) {
-            await bluetoothTimerInput.disconnect({ emitDisconnected });
+        if (_bluetoothTimerInput?.isConnected?.()) {
+            await _bluetoothTimerInput.disconnect({ emitDisconnected });
         }
         resetBluetoothSession();
     }
@@ -9969,10 +10275,12 @@ async function connectHardwareInput(mode, { selectionTaskId = currentHardwareSel
 
     try {
         if (mode === TIME_ENTRY_MODE_STACKMAT) {
+            const stackmat = await ensureStackmatInput();
             const selectedDeviceId = String(settings.get('stackmatInputDeviceId') || '').trim();
-            await stackmatInput.connect(selectedDeviceId ? { deviceId: selectedDeviceId } : {});
+            await stackmat.connect(selectedDeviceId ? { deviceId: selectedDeviceId } : {});
         } else {
-            await bluetoothTimerInput.connect();
+            const btTimer = await ensureBluetoothTimerInput();
+            await btTimer.connect();
             resetBluetoothSession();
         }
     } catch (error) {
@@ -10597,60 +10905,89 @@ function parseSearchTimeBoundary(value) {
     return parseTimeInputToMs(normalized);
 }
 
-function solveMatchesSearchFilters(solve, index, filters = searchFilters) {
-    const { text, indexMin, indexMax, timeMin, timeMax } = filters;
+function compileSearchFilters(filters = searchFilters) {
+    const rawMinIndex = filters.indexMin !== '' ? Number(filters.indexMin) : null;
+    const rawMaxIndex = filters.indexMax !== '' ? Number(filters.indexMax) : null;
+    const minTimeMs = parseSearchTimeBoundary(filters.timeMin);
+    const maxTimeMs = parseSearchTimeBoundary(filters.timeMax);
+    const textLower = String(filters.text ?? '').toLowerCase();
+
+    return {
+        hasIndexMin: filters.indexMin !== '',
+        hasIndexMax: filters.indexMax !== '',
+        minIndex: rawMinIndex,
+        maxIndex: rawMaxIndex,
+        minTimeMs,
+        maxTimeMs,
+        hasTimeFilter: minTimeMs != null || maxTimeMs != null,
+        textLower,
+        hasTextFilter: Boolean(textLower),
+    };
+}
+
+function solveMatchesCompiledSearchFilters(solve, index, compiled, cachedTimes = null) {
     const displayIndex = index + 1;
+    if (compiled.hasIndexMin && displayIndex < compiled.minIndex) return false;
+    if (compiled.hasIndexMax && displayIndex > compiled.maxIndex) return false;
 
-    if (indexMin !== '' && displayIndex < Number(indexMin)) return false;
-    if (indexMax !== '' && displayIndex > Number(indexMax)) return false;
-
-    const minTimeMs = parseSearchTimeBoundary(timeMin);
-    const maxTimeMs = parseSearchTimeBoundary(timeMax);
-    const hasTimeFilter = minTimeMs != null || maxTimeMs != null;
-
-    if (hasTimeFilter) {
-        const effectiveTime = getEffectiveTime(solve);
+    if (compiled.hasTimeFilter) {
+        const effectiveTime = cachedTimes ? cachedTimes[index] : getEffectiveTime(solve);
         if (!Number.isFinite(effectiveTime)) return false;
-        if (minTimeMs != null && effectiveTime < minTimeMs) return false;
-        if (maxTimeMs != null && effectiveTime > maxTimeMs) return false;
+        if (compiled.minTimeMs != null && effectiveTime < compiled.minTimeMs) return false;
+        if (compiled.maxTimeMs != null && effectiveTime > compiled.maxTimeMs) return false;
     }
 
-    const textLower = text.toLowerCase();
-    if (!textLower) return true;
+    if (!compiled.hasTextFilter) return true;
 
-    const timeText = formatSolveTimeWithSplits(solve).toLowerCase();
-    const commentText = (solve.comment || '').toLowerCase();
-    const scrambleText = (solve.scramble || '').toLowerCase();
-    return timeText.includes(textLower)
-        || commentText.includes(textLower)
-        || scrambleText.includes(textLower);
+    const query = compiled.textLower;
+    if (solve.comment && solve.comment.toLowerCase().includes(query)) return true;
+    if (solve.scramble && solve.scramble.toLowerCase().includes(query)) return true;
+    return formatSolveTimeWithSplits(solve).toLowerCase().includes(query);
 }
 
 function getSearchMatchedSolveIndices(solves, filters = searchFilters) {
-    if (!isSearchActive) return solves.map((_, index) => index);
+    const len = solves.length;
+    if (!isSearchActive) {
+        const all = new Array(len);
+        for (let i = 0; i < len; i += 1) all[i] = i;
+        return all;
+    }
 
-    const hasTextFilter = Boolean(filters.text?.trim());
-    const hasTimeFilter = filters.timeMin !== '' || filters.timeMax !== '';
-    const hasIndexFilter = filters.indexMin !== '' || filters.indexMax !== '';
+    const compiled = compileSearchFilters(filters);
+    const startIdx = compiled.hasIndexMin
+        ? (Number.isFinite(compiled.minIndex) ? Math.max(0, Math.ceil(compiled.minIndex) - 1) : 0)
+        : 0;
+    const endIdx = compiled.hasIndexMax
+        ? (Number.isFinite(compiled.maxIndex) ? Math.min(len - 1, Math.floor(compiled.maxIndex) - 1) : len - 1)
+        : len - 1;
 
-    if (hasIndexFilter && !hasTextFilter && !hasTimeFilter) {
-        const minIndex = filters.indexMin !== '' ? Math.max(1, Math.floor(Number(filters.indexMin))) : 1;
-        const maxIndex = filters.indexMax !== '' ? Math.min(solves.length, Math.floor(Number(filters.indexMax))) : solves.length;
+    if (
+        (compiled.hasIndexMin && !Number.isFinite(compiled.minIndex))
+        || (compiled.hasIndexMax && !Number.isFinite(compiled.maxIndex))
+        || startIdx > endIdx
+    ) {
+        return [];
+    }
 
-        if (!Number.isFinite(minIndex) || !Number.isFinite(maxIndex) || minIndex > maxIndex) {
-            return [];
-        }
-
-        const matched = [];
-        for (let index = minIndex - 1; index < maxIndex; index += 1) {
-            matched.push(index);
+    if (!compiled.hasTextFilter && !compiled.hasTimeFilter) {
+        const count = endIdx - startIdx + 1;
+        const matched = new Array(count);
+        for (let i = 0; i < count; i += 1) {
+            matched[i] = startIdx + i;
         }
         return matched;
     }
 
-    return solves
-        .map((_, index) => index)
-        .filter((index) => solveMatchesSearchFilters(solves[index], index, filters));
+    const cachedTimes = compiled.hasTimeFilter && statsCache.matchesSolves(solves)
+        ? statsCache.getTimes()
+        : null;
+    const matched = [];
+    for (let index = startIdx; index <= endIdx; index += 1) {
+        if (solveMatchesCompiledSearchFilters(solves[index], index, compiled, cachedTimes)) {
+            matched.push(index);
+        }
+    }
+    return matched;
 }
 
 function getSearchScopedSolves(solves = sessionManager.getFilteredSolves()) {
@@ -10711,7 +11048,21 @@ function showScopedTimeDistribution() {
 }
 
 function reconcileSelectedSolveState(solves = sessionManager.getFilteredSolves()) {
-    const validSolveIds = new Set(solves.map((solve) => solve.id));
+    if (
+        selectedSolveIds.size === 0
+        && activeRangeSelectedSolveIds.size === 0
+        && lastSelectedSolveIndex === -1
+        && lastSelectedSolveId == null
+        && selectionAnchorSolveIndex === -1
+        && selectionAnchorSolveId == null
+    ) {
+        return false;
+    }
+
+    const validSolveIds = new Set();
+    for (let i = 0; i < solves.length; i += 1) {
+        validSolveIds.add(solves[i].id);
+    }
     let changed = false;
 
     selectedSolveIds.forEach((solveId) => {
@@ -10931,12 +11282,19 @@ function syncMultiPhaseBodyClass(phaseCount = getConfiguredPhaseCount()) {
 }
 
 function getMaxSolvePhaseCount(solves = sessionManager.getFilteredSolves()) {
-    if (!Array.isArray(solves)) return 0;
+    if (!Array.isArray(solves) || solves.length === 0) return 0;
+    if (statsCache.matchesSolves(solves)) {
+        return statsCache.getMaxPhaseCount();
+    }
 
-    return solves.reduce((max, solve) => {
+    let max = 0;
+    for (let i = 0; i < solves.length; i += 1) {
+        const solve = solves[i];
+        if (!solve?.phaseSplits) continue;
         const splitCount = getSolvePhaseSplits(solve).length;
-        return splitCount > 1 ? Math.max(max, splitCount) : max;
-    }, 0);
+        if (splitCount > 1 && splitCount > max) max = splitCount;
+    }
+    return max;
 }
 
 function getVisiblePhaseColumnCount(solves = sessionManager.getFilteredSolves()) {
@@ -11091,20 +11449,53 @@ function getMeanFiniteValue(values) {
 }
 
 function getMainStatsSourceContext(solves, source = getSelectedMainStatsSource(solves)) {
+    if (source === MAIN_STATS_SOURCE_TIME && statsCache.matchesSolves(solves)) {
+        const times = statsCache.getTimes();
+        const validCount = statsCache.getValidCount();
+        return {
+            source,
+            label: getMainStatsSourceLabel(source),
+            times,
+            current: times.length > 0 ? times[times.length - 1] : null,
+            best: statsCache.getBestTime(),
+            sessionMean: validCount > 0 ? statsCache.getValidSum() / validCount : null,
+            newBestFlags: statsCache.getNewBestFlags(),
+            validCount,
+        };
+    }
+
     const times = getMainStatsSourceTimes(solves, source);
     const current = times.length > 0 ? times[times.length - 1] : null;
-    const best = getBestFiniteValue(times);
-    const sessionMean = getMeanFiniteValue(times);
-    const { flags: newBestFlags } = buildRollingBestFlags(times);
+    let best = Infinity;
+    let total = 0;
+    let validCount = 0;
+    const newBestFlags = new Array(times.length);
+
+    for (let i = 0; i < times.length; i += 1) {
+        const value = times[i];
+        if (value != null && value !== Infinity) {
+            total += value;
+            validCount += 1;
+            if (value < best) {
+                best = value;
+                newBestFlags[i] = true;
+            } else {
+                newBestFlags[i] = false;
+            }
+        } else {
+            newBestFlags[i] = false;
+        }
+    }
 
     return {
         source,
         label: getMainStatsSourceLabel(source),
         times,
         current,
-        best,
-        sessionMean,
+        best: best === Infinity ? null : best,
+        sessionMean: validCount > 0 ? total / validCount : null,
         newBestFlags,
+        validCount,
     };
 }
 
@@ -11425,9 +11816,8 @@ function updateTimerInfo(stats, solves) {
     infoEl.style.visibility = '';
     infoEl.style.opacity = '';
 
-    const validTimes = solves.map(s => getEffectiveTime(s)).filter(t => t !== Infinity);
-    const meanStr = validTimes.length > 0
-        ? formatTime(validTimes.reduce((a, b) => a + b, 0) / validTimes.length)
+    const meanStr = stats.sessionMean != null
+        ? formatTime(stats.sessionMean)
         : '-';
 
     lastSummaryValues = {
@@ -11511,8 +11901,6 @@ function updateDelta(solves) {
     const state = timer.getState();
     const showDelta = settings.get('showDelta');
     const isTimerActive = state === 'running' || state === 'ready' || isInspectionState(state);
-    const times = solves.map((solve) => getEffectiveTime(solve));
-    const currentIndex = times.length - 1;
 
     // Clear if disabled, there are no solves, or the timer is active.
     if (!showDelta || solves.length === 0 || isTimerActive) {
@@ -11530,7 +11918,10 @@ function updateDelta(solves) {
         return;
     }
 
-    const current = solves[solves.length - 1];
+    const currentIndex = solves.length - 1;
+    const current = solves[currentIndex];
+    const usesStatsCache = statsCache.matchesSolves(solves);
+    const times = usesStatsCache ? statsCache.getTimes() : solves.map((solve) => getEffectiveTime(solve));
     const curTime = times[currentIndex];
 
     // If delta is enabled, we still first check if current is DNF.
@@ -11549,13 +11940,27 @@ function updateDelta(solves) {
     if (deltaReferenceToken === 'single') {
         referenceTime = referenceIndex >= 0 ? times[referenceIndex] : null;
     } else if (deltaReferenceToken === 'mean') {
-        const validTimes = times.slice(0, currentIndex).filter((time) => time !== Infinity);
-        referenceTime = validTimes.length
-            ? validTimes.reduce((sum, time) => sum + time, 0) / validTimes.length
-            : null;
+        if (usesStatsCache) {
+            const prevValidCount = statsCache.getValidCount() - (curTime !== Infinity ? 1 : 0);
+            const prevValidSum = statsCache.getValidSum() - (curTime !== Infinity ? curTime : 0);
+            referenceTime = prevValidCount > 0 ? prevValidSum / prevValidCount : null;
+        } else {
+            let sum = 0;
+            let count = 0;
+            for (let i = 0; i < currentIndex; i += 1) {
+                const t = times[i];
+                if (t !== Infinity) {
+                    sum += t;
+                    count += 1;
+                }
+            }
+            referenceTime = count > 0 ? sum / count : null;
+        }
     } else {
         referenceTime = referenceIndex >= 0
-            ? rollingStatAt(times, referenceIndex, deltaReferenceToken)
+            ? (usesStatsCache
+                ? statsCache.getRollingStatValueAt(deltaReferenceToken, referenceIndex)
+                : rollingStatAt(times, referenceIndex, deltaReferenceToken))
             : null;
     }
 
@@ -11830,6 +12235,10 @@ function computeBestAverageWindow(times, windowSize, trim) {
 }
 
 function getRollingStatSummary(times, statType) {
+    if (times === statsCache.getTimes()) {
+        return statsCache.getRollingStatSummary(statType);
+    }
+
     const config = getRollingStatConfig(statType);
     if (!config) return { current: null, value: null, index: -1 };
     if (times.length < config.windowSize) return { current: null, value: null, index: -1 };
@@ -12689,7 +13098,15 @@ function renderSummaryStats(stats, solves) {
 
     // Session info
     const solveCount = stats.count;
-    const validCount = times.filter((time) => Number.isFinite(time)).length;
+    let validCount;
+    if (Number.isFinite(sourceContext.validCount)) {
+        validCount = sourceContext.validCount;
+    } else {
+        validCount = 0;
+        for (let i = 0; i < times.length; i += 1) {
+            if (Number.isFinite(times[i])) validCount += 1;
+        }
+    }
     const meanStr = sourceContext.sessionMean != null ? formatTime(sourceContext.sessionMean) : '-';
     const shouldUseCompactSolveCount = phaseColumnCount > 0 && solveCount >= 100000;
     document.getElementById('solve-count').textContent = shouldUseCompactSolveCount
@@ -13704,11 +14121,19 @@ function renderSolvesTable(solves, stats) {
     });
 
     // Build sorted index order
-    let indices = [];
+    let indices;
     if (isSearchActive) {
         indices = getSearchMatchedSolveIndices(solves);
+        if (!currentSortCol) indices.reverse();
+    } else if (currentSortCol) {
+        const n = solves.length;
+        indices = new Array(n);
+        for (let i = 0; i < n; i += 1) indices[i] = i;
     } else {
-        indices = solves.map((_, i) => i);
+        // Default: newest first in a single preallocated pass (no map + reverse)
+        const n = solves.length;
+        indices = new Array(n);
+        for (let i = 0; i < n; i += 1) indices[i] = n - 1 - i;
     }
 
     if (currentSortCol) {
@@ -13739,8 +14164,6 @@ function renderSolvesTable(solves, stats) {
             if (currentSortDir === 'asc') return valA - valB;
             return valB - valA;
         });
-    } else {
-        indices.reverse(); // Default: newest first
     }
 
     // Cache for virtualized rendering
@@ -14904,25 +15327,29 @@ async function deleteSelectedSolves() {
     if (!(await customConfirm(`Delete ${selectedSolveIds.size} selected solves?`))) return true;
 
     const solveIds = Array.from(selectedSolveIds);
-    setBulkActionProgressState({
-        visible: true,
-        active: true,
-        status: 'running',
-        action: 'delete',
-        phase: 'starting',
-        percent: 0,
-        selectedCount: solveIds.length,
-        completed: 0,
-        total: solveIds.length,
-        targetSessionName: '',
-    });
-    await waitForNextPaint();
+    let progressShown = false;
+    let latestSnapshot = null;
+    const showProgressTimer = window.setTimeout(() => {
+        progressShown = true;
+        setBulkActionProgressState(latestSnapshot || {
+            visible: true,
+            active: true,
+            status: 'running',
+            action: 'delete',
+            phase: 'writing',
+            percent: 10,
+            selectedCount: solveIds.length,
+            completed: 0,
+            total: solveIds.length,
+            targetSessionName: '',
+        });
+    }, 140);
     window._isBulkAction = true;
 
     try {
         const deletedCount = await sessionManager.bulkDeleteSolves(solveIds, {
             onProgress: (snapshot) => {
-                setBulkActionProgressState({
+                latestSnapshot = {
                     visible: true,
                     active: snapshot.phase !== 'complete',
                     status: snapshot.phase === 'complete' ? 'complete' : 'running',
@@ -14933,23 +15360,30 @@ async function deleteSelectedSolves() {
                     completed: snapshot.completed,
                     total: snapshot.total,
                     targetSessionName: snapshot.targetSessionName || '',
-                });
+                };
+                if (progressShown) {
+                    setBulkActionProgressState(latestSnapshot);
+                }
             },
         });
 
-        setBulkActionProgressState({
-            visible: true,
-            active: false,
-            status: 'complete',
-            action: 'delete',
-            phase: 'complete',
-            percent: 100,
-            selectedCount: deletedCount,
-            completed: deletedCount,
-            total: deletedCount,
-            targetSessionName: '',
-        });
+        window.clearTimeout(showProgressTimer);
+        if (progressShown) {
+            setBulkActionProgressState({
+                visible: true,
+                active: false,
+                status: 'complete',
+                action: 'delete',
+                phase: 'complete',
+                percent: 100,
+                selectedCount: deletedCount,
+                completed: deletedCount,
+                total: deletedCount,
+                targetSessionName: '',
+            });
+        }
     } catch (error) {
+        window.clearTimeout(showProgressTimer);
         setBulkActionProgressState({
             visible: true,
             active: false,
@@ -14966,6 +15400,7 @@ async function deleteSelectedSolves() {
         console.error('Bulk delete failed:', error);
         return true;
     } finally {
+        window.clearTimeout(showProgressTimer);
         window._isBulkAction = false;
     }
 
@@ -14973,7 +15408,9 @@ async function deleteSelectedSolves() {
     updateSearchBulkActionUI();
     rebuildStatsCache();
     refreshUI();
-    hideBulkActionProgress({ delayMs: 1200 });
+    if (progressShown) {
+        hideBulkActionProgress({ delayMs: 900 });
+    }
     return true;
 }
 
@@ -15073,25 +15510,29 @@ function initSearchMenu() {
 
             const solveIds = Array.from(selectedSolveIds);
             const targetSessionName = sessionManager.getSessions().find((session) => session.id === targetSessionId)?.name || '';
-            setBulkActionProgressState({
-                visible: true,
-                active: true,
-                status: 'running',
-                action: 'move',
-                phase: 'starting',
-                percent: 0,
-                selectedCount: solveIds.length,
-                completed: 0,
-                total: solveIds.length,
-                targetSessionName,
-            });
-            await waitForNextPaint();
+            let progressShown = false;
+            let latestSnapshot = null;
+            const showProgressTimer = window.setTimeout(() => {
+                progressShown = true;
+                setBulkActionProgressState(latestSnapshot || {
+                    visible: true,
+                    active: true,
+                    status: 'running',
+                    action: 'move',
+                    phase: 'writing',
+                    percent: 10,
+                    selectedCount: solveIds.length,
+                    completed: 0,
+                    total: solveIds.length,
+                    targetSessionName,
+                });
+            }, 140);
             window._isBulkAction = true;
 
             try {
                 const movedCount = await sessionManager.bulkMoveSolves(solveIds, targetSessionId, {
                     onProgress: (snapshot) => {
-                        setBulkActionProgressState({
+                        latestSnapshot = {
                             visible: true,
                             active: snapshot.phase !== 'complete',
                             status: snapshot.phase === 'complete' ? 'complete' : 'running',
@@ -15102,23 +15543,30 @@ function initSearchMenu() {
                             completed: snapshot.completed,
                             total: snapshot.total,
                             targetSessionName: snapshot.targetSessionName || targetSessionName,
-                        });
+                        };
+                        if (progressShown) {
+                            setBulkActionProgressState(latestSnapshot);
+                        }
                     },
                 });
 
-                setBulkActionProgressState({
-                    visible: true,
-                    active: false,
-                    status: 'complete',
-                    action: 'move',
-                    phase: 'complete',
-                    percent: 100,
-                    selectedCount: movedCount,
-                    completed: movedCount,
-                    total: movedCount,
-                    targetSessionName,
-                });
+                window.clearTimeout(showProgressTimer);
+                if (progressShown) {
+                    setBulkActionProgressState({
+                        visible: true,
+                        active: false,
+                        status: 'complete',
+                        action: 'move',
+                        phase: 'complete',
+                        percent: 100,
+                        selectedCount: movedCount,
+                        completed: movedCount,
+                        total: movedCount,
+                        targetSessionName,
+                    });
+                }
             } catch (error) {
+                window.clearTimeout(showProgressTimer);
                 setBulkActionProgressState({
                     visible: true,
                     active: false,
@@ -15135,6 +15583,7 @@ function initSearchMenu() {
                 console.error('Bulk move failed:', error);
                 return;
             } finally {
+                window.clearTimeout(showProgressTimer);
                 window._isBulkAction = false;
             }
 
@@ -15148,7 +15597,9 @@ function initSearchMenu() {
             updateSearchBulkActionUI();
             rebuildStatsCache();
             refreshUI();
-            hideBulkActionProgress({ delayMs: 1200 });
+            if (progressShown) {
+                hideBulkActionProgress({ delayMs: 900 });
+            }
         };
     }
 
@@ -17497,7 +17948,7 @@ function initSettingsPanel() {
         stackmatInputSelect.value = String(settings.get('stackmatInputDeviceId') || '');
         stackmatInputSelect.addEventListener('change', () => {
             settings.set('stackmatInputDeviceId', stackmatInputSelect.value);
-            if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_STACKMAT && stackmatInput.isConnected()) {
+            if (getSelectedTimeEntryMode() === TIME_ENTRY_MODE_STACKMAT && _stackmatInput?.isConnected?.()) {
                 currentHardwareSelectionTask += 1;
                 void connectHardwareInput(TIME_ENTRY_MODE_STACKMAT, { selectionTaskId: currentHardwareSelectionTask });
             } else {
@@ -18138,6 +18589,7 @@ function initSettingsPanel() {
                 await settings.waitForPendingSessionSettingsPersistence();
                 await beginImportProgress('backup');
                 didBeginImport = true;
+                const { importAll } = await ensureStorageModule();
                 await importAll(data, {
                     mode: importMode,
                     onProgress: applyImportProgress,
@@ -18286,25 +18738,26 @@ function initSettingsPanel() {
 
             if (importMode) {
                 await settings.waitForPendingSessionSettingsPersistence();
-                const importSource = isJsonImport && isCsTimerFormat(data)
+                const storageMod = await ensureStorageModule();
+                const importSource = isJsonImport && storageMod.isCsTimerFormat(data)
                     ? 'cstimer'
                     : isJsonImport && data && typeof data === 'object'
                         ? 'backup'
                         : 'csv';
                 await beginImportProgress(importSource);
 
-                if (isJsonImport && isCsTimerFormat(data)) {
-                    await importCsTimer(data, {
+                if (isJsonImport && storageMod.isCsTimerFormat(data)) {
+                    await storageMod.importCsTimer(data, {
                         mode: importMode,
                         onProgress: applyImportProgress,
                     });
                 } else if (isJsonImport && data && typeof data === 'object') {
-                    await importAll(data, {
+                    await storageMod.importAll(data, {
                         mode: importMode,
                         onProgress: applyImportProgress,
                     });
                 } else {
-                    await importSessionCsv(text, {
+                    await storageMod.importSessionCsv(text, {
                         mode: importMode,
                         onProgress: applyImportProgress,
                     });
@@ -18322,8 +18775,9 @@ function initSettingsPanel() {
                 stack: e?.stack || null,
                 preview: text.slice(0, 500),
             });
-            alert(isTwistyTimerOtherTimersCsvFormat(text)
-                ? TWISTY_TIMER_OTHER_TIMERS_EXPORT_MESSAGE
+            const storageMod = await ensureStorageModule().catch(() => null);
+            alert(storageMod?.isTwistyTimerOtherTimersCsvFormat?.(text)
+                ? storageMod.TWISTY_TIMER_OTHER_TIMERS_EXPORT_MESSAGE
                 : 'Invalid file format.');
         }
     };

@@ -1,8 +1,8 @@
-import * as db from './db.js?v=2026080901';
-import { load, registerBeforeDataExportHook, save } from './storage.js?v=2026080901';
-import { generateId, EventEmitter, getStartOfToday, getStartOfWeek, getStartOfMonth, normalizePhaseCount, parseCustomStatsFilter } from './utils.js?v=2026080901';
-import { settings, SETTING_SCOPE_GLOBAL } from './settings.js?v=2026080901';
-import { SCRAMBLE_TYPE_OPTIONS } from './scramble.js?v=2026080901';
+import * as db from './db.js?v=2026120904';
+import { load, registerBeforeDataExportHook, save } from './storage-kv.js?v=2026120904';
+import { generateId, EventEmitter, getStartOfToday, getStartOfWeek, getStartOfMonth, normalizePhaseCount, parseCustomStatsFilter } from './utils.js?v=2026120904';
+import { settings, SETTING_SCOPE_GLOBAL } from './settings.js?v=2026120904';
+import { SCRAMBLE_TYPE_OPTIONS } from './scramble.js?v=2026120904';
 
 const DEFAULT_SCRAMBLE_TYPE = '333';
 const LEGACY_SCRAMBLE_TYPE_STORAGE_KEY = 'scrambleType';
@@ -34,16 +34,47 @@ function findSolveInsertIndex(solves, solve) {
     return low;
 }
 
+function invalidateSolveIndexes(session) {
+    if (!session) return;
+    session.solveById = null;
+    session.solveIndexById = null;
+    session._filteredCache = null;
+}
+
 function rebuildSolveIndexes(session) {
     if (!session || !Array.isArray(session.solves)) return;
 
-    session.solveById = new Map();
-    session.solveIndexById = new Map();
-    session.solves.forEach((solve, index) => {
-        if (!solve?.id) return;
-        session.solveById.set(solve.id, solve);
-        session.solveIndexById.set(solve.id, index);
-    });
+    const solveById = new Map();
+    const solveIndexById = new Map();
+    const solves = session.solves;
+    for (let index = 0; index < solves.length; index += 1) {
+        const solve = solves[index];
+        if (!solve?.id) continue;
+        solveById.set(solve.id, solve);
+        solveIndexById.set(solve.id, index);
+    }
+    session.solveById = solveById;
+    session.solveIndexById = solveIndexById;
+}
+
+function computeSessionTimestampMeta(solves) {
+    let allNonNegative = true;
+    let isSorted = true;
+    let prev = -Infinity;
+    for (let i = 0; i < solves.length; i += 1) {
+        const ts = solves[i]?.timestamp;
+        if (!(ts >= 0)) {
+            allNonNegative = false;
+            isSorted = false;
+            break;
+        }
+        if (ts < prev) {
+            isSorted = false;
+        } else {
+            prev = ts;
+        }
+    }
+    return { allNonNegative, isSorted };
 }
 
 function setSessionSolves(session, solves, solvesLoaded = true) {
@@ -51,18 +82,45 @@ function setSessionSolves(session, solves, solvesLoaded = true) {
     session.solves = Array.isArray(solves) ? solves : [];
     session.solveCount = session.solves.length;
     session.solvesLoaded = solvesLoaded;
-    rebuildSolveIndexes(session);
+    const meta = computeSessionTimestampMeta(session.solves);
+    session.allTimestampsNonNegative = meta.allNonNegative;
+    session.isSortedByTimestamp = meta.isSorted;
+    invalidateSolveIndexes(session);
 }
 
 function indexSessionSolve(session, solve, index = null) {
     if (!session || !solve?.id) return;
-    if (!(session.solveById instanceof Map)) session.solveById = new Map();
-    if (!(session.solveIndexById instanceof Map)) session.solveIndexById = new Map();
-    session.solveById.set(solve.id, solve);
-    session.solveIndexById.set(
-        solve.id,
-        Number.isInteger(index) ? index : Math.max(0, session.solves.length - 1),
-    );
+    session._filteredCache = null;
+    if (!(solve.timestamp >= 0)) {
+        session.allTimestampsNonNegative = false;
+        session.isSortedByTimestamp = false;
+    } else if (session.isSortedByTimestamp && session.solves.length >= 2) {
+        const prevTs = session.solves[session.solves.length - 2]?.timestamp;
+        if (solve.timestamp < prevTs) {
+            session.isSortedByTimestamp = false;
+        }
+    }
+    if (session.solveById instanceof Map && session.solveIndexById instanceof Map) {
+        session.solveById.set(solve.id, solve);
+        session.solveIndexById.set(
+            solve.id,
+            Number.isInteger(index) ? index : Math.max(0, session.solves.length - 1),
+        );
+    }
+}
+
+function findFirstTimestampIndex(solves, cutoff) {
+    let lo = 0;
+    let hi = solves.length;
+    while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (solves[mid].timestamp < cutoff) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    return lo;
 }
 
 function getIndexedSolveEntry(session, solveId) {
@@ -99,62 +157,49 @@ function waitForNextFrame() {
     });
 }
 
-async function mergeSolvesByTimestampWithProgress(left, right, onProgress = null) {
-    const merged = [];
+function mergeSolvesByTimestampFast(left, right) {
+    const leftLen = left.length;
+    const rightLen = right.length;
+    if (leftLen === 0) {
+        return { merged: right.slice(), firstChangedIndex: 0 };
+    }
+    if (rightLen === 0) {
+        return { merged: left, firstChangedIndex: leftLen };
+    }
+
+    // Fast pure-append path when all moved solves are >= last target solve
+    if ((left[leftLen - 1]?.timestamp ?? 0) <= (right[0]?.timestamp ?? 0)) {
+        const merged = new Array(leftLen + rightLen);
+        for (let i = 0; i < leftLen; i += 1) merged[i] = left[i];
+        for (let j = 0; j < rightLen; j += 1) merged[leftLen + j] = right[j];
+        return { merged, firstChangedIndex: leftLen };
+    }
+
+    const merged = new Array(leftLen + rightLen);
     let leftIndex = 0;
     let rightIndex = 0;
-    let completed = 0;
-    const total = left.length + right.length;
+    let writeIndex = 0;
+    let firstChangedIndex = -1;
 
-    while (leftIndex < left.length && rightIndex < right.length) {
+    while (leftIndex < leftLen && rightIndex < rightLen) {
         if ((left[leftIndex]?.timestamp ?? 0) <= (right[rightIndex]?.timestamp ?? 0)) {
-            merged.push(left[leftIndex]);
-            leftIndex += 1;
+            merged[writeIndex++] = left[leftIndex++];
         } else {
-            merged.push(right[rightIndex]);
-            rightIndex += 1;
-        }
-
-        completed += 1;
-        if (completed % BULK_OPERATION_YIELD_INTERVAL === 0) {
-            if (typeof onProgress === 'function') {
-                onProgress({ completed, total });
-            }
-            await waitForNextFrame();
+            if (firstChangedIndex === -1) firstChangedIndex = writeIndex;
+            merged[writeIndex++] = right[rightIndex++];
         }
     }
 
-    while (leftIndex < left.length) {
-        merged.push(left[leftIndex]);
-        leftIndex += 1;
-        completed += 1;
-
-        if (completed % BULK_OPERATION_YIELD_INTERVAL === 0) {
-            if (typeof onProgress === 'function') {
-                onProgress({ completed, total });
-            }
-            await waitForNextFrame();
-        }
+    while (leftIndex < leftLen) merged[writeIndex++] = left[leftIndex++];
+    while (rightIndex < rightLen) {
+        if (firstChangedIndex === -1) firstChangedIndex = writeIndex;
+        merged[writeIndex++] = right[rightIndex++];
     }
 
-    while (rightIndex < right.length) {
-        merged.push(right[rightIndex]);
-        rightIndex += 1;
-        completed += 1;
-
-        if (completed % BULK_OPERATION_YIELD_INTERVAL === 0) {
-            if (typeof onProgress === 'function') {
-                onProgress({ completed, total });
-            }
-            await waitForNextFrame();
-        }
-    }
-
-    if (typeof onProgress === 'function') {
-        onProgress({ completed, total });
-    }
-
-    return merged;
+    return {
+        merged,
+        firstChangedIndex: firstChangedIndex === -1 ? leftLen : firstChangedIndex,
+    };
 }
 
 class SessionManager extends EventEmitter {
@@ -182,13 +227,20 @@ class SessionManager extends EventEmitter {
      * Must be called (and awaited) before any other methods.
      */
     async init() {
-        await db.openDB();
+        const savedActiveId = load('activeSessionId', null);
+        const {
+            sessions: dbSessions,
+            activeSessionId: preloadedActiveId,
+            activeSolves: preloadedActiveSolves,
+        } = await db.loadBootstrapSessionData(savedActiveId);
 
-        // Load session metadata from IndexedDB
-        const dbSessions = await db.getAllSessions();
         const legacyScrambleType = getLegacyScrambleTypeFallback();
         const solveCounts = await Promise.all(
-            dbSessions.map(session => db.getSolveCountBySession(session.id))
+            dbSessions.map((session) => (
+                Number.isFinite(session?.solveCount)
+                    ? Math.max(0, Math.floor(session.solveCount))
+                    : db.getSolveCountBySession(session.id)
+            )),
         );
         const sessionsToBackfill = [];
 
@@ -224,16 +276,19 @@ class SessionManager extends EventEmitter {
                 solveCount: solveCounts[index] ?? 0,
                 solves: [],
                 solvesLoaded: false,
-                solveById: new Map(),
-                solveIndexById: new Map(),
+                solveById: null,
+                solveIndexById: null,
+                allTimestampsNonNegative: true,
+                isSortedByTimestamp: true,
+                _filteredCache: null,
             };
         });
 
         if (sessionsToBackfill.length > 0) {
-            await Promise.all(sessionsToBackfill.map((session) => db.updateSession(session)));
+            void Promise.all(sessionsToBackfill.map((session) => db.updateSession(session)));
         }
 
-        this._activeId = load('activeSessionId', null);
+        this._activeId = savedActiveId;
 
         if (this._sessions.length === 0) {
             await this._createDefault({ scrambleType: legacyScrambleType });
@@ -243,8 +298,13 @@ class SessionManager extends EventEmitter {
             save('activeSessionId', this._activeId);
         }
 
-        // Load solves for the active session
-        await this._loadSolvesFor(this._activeId);
+        // Hydrate solves for the active session (using preloaded bootstrap data if matched)
+        const activeSession = this.getActiveSession();
+        if (activeSession && preloadedActiveId === this._activeId && Array.isArray(preloadedActiveSolves)) {
+            setSessionSolves(activeSession, preloadedActiveSolves, true);
+        } else {
+            await this._loadSolvesFor(this._activeId);
+        }
         this._connectSessionSettings();
         this._ready = true;
     }
@@ -593,7 +653,7 @@ class SessionManager extends EventEmitter {
         if (!solve) return null;
         this._markSolveDataMutation();
         solve.penalty = solve.penalty === penalty ? null : penalty;
-        this._trackSolvePersistence(db.updateSolve(solve), {
+        this._trackSolvePersistence(db.updateSolve(solve, { solveIndex: location.index }), {
             warningMessage: 'Could not persist solve penalty:',
         });
         this.emit('solveUpdated', solve, {
@@ -610,7 +670,7 @@ class SessionManager extends EventEmitter {
         if (!solve) return;
         this._markSolveDataMutation();
         solve.comment = comment;
-        this._trackSolvePersistence(db.updateSolve(solve), {
+        this._trackSolvePersistence(db.updateSolve(solve, { solveIndex: location.index }), {
             warningMessage: 'Could not persist solve comment:',
         });
         this.emit('solveUpdated', solve, {
@@ -629,10 +689,16 @@ class SessionManager extends EventEmitter {
         this._markSolveDataMutation();
         session.solves.splice(solveIndex, 1);
         session.solveCount = Math.max(0, session.solveCount - 1);
-        rebuildSolveIndexes(session);
-        this._trackSolvePersistence(db.deleteSolve(solveId, {
-            sessionIds: [session.id],
-        }), {
+        invalidateSolveIndexes(session);
+        this._trackSolvePersistence(db.commitBulkSessionChanges([
+            {
+                kind: 'replace',
+                sessionId: session.id,
+                solves: session.solves,
+                startIndex: solveIndex,
+                sorted: session.isSortedByTimestamp !== false,
+            },
+        ]), {
             warningMessage: 'Could not persist solve deletion:',
         });
         this.emit('solveDeleted', solveId);
@@ -657,18 +723,39 @@ class SessionManager extends EventEmitter {
         targetSession.solveCount += 1;
         solve.sessionId = targetSession.id;
 
+        let insertIndex = 0;
         if (shouldSyncTargetSolves) {
             targetSession.solvesLoaded = true;
-            const insertIndex = findSolveInsertIndex(targetSession.solves, solve);
+            insertIndex = findSolveInsertIndex(targetSession.solves, solve);
             targetSession.solves.splice(insertIndex, 0, solve);
         }
-        rebuildSolveIndexes(sourceSession);
-        if (shouldSyncTargetSolves) rebuildSolveIndexes(targetSession);
+        invalidateSolveIndexes(sourceSession);
+        if (shouldSyncTargetSolves) invalidateSolveIndexes(targetSession);
 
         try {
-            const movePersistence = db.updateSolves([solve], {
-                sourceSessionIds: [sourceSession.id],
-            });
+            const dbOps = [
+                {
+                    kind: 'replace',
+                    sessionId: sourceSession.id,
+                    solves: sourceSession.solves,
+                    startIndex: sourceIndex,
+                    sorted: sourceSession.isSortedByTimestamp !== false,
+                },
+                shouldSyncTargetSolves
+                    ? {
+                        kind: 'replace',
+                        sessionId: targetSession.id,
+                        solves: targetSession.solves,
+                        startIndex: insertIndex,
+                        sorted: targetSession.isSortedByTimestamp !== false,
+                    }
+                    : {
+                        kind: 'mergeIntoUnloaded',
+                        sessionId: targetSession.id,
+                        incomingSolves: [solve],
+                    },
+            ];
+            const movePersistence = db.commitBulkSessionChanges(dbOps);
             this._trackSolvePersistence(movePersistence, {
                 warningMessage: 'Could not persist solve move:',
             });
@@ -683,8 +770,8 @@ class SessionManager extends EventEmitter {
                 targetSession.solvesLoaded = wasTargetSolvesLoaded;
                 targetSession.solves = targetSession.solves.filter((entry) => entry.id !== solve.id);
             }
-            rebuildSolveIndexes(sourceSession);
-            if (shouldSyncTargetSolves) rebuildSolveIndexes(targetSession);
+            invalidateSolveIndexes(sourceSession);
+            if (shouldSyncTargetSolves) invalidateSolveIndexes(targetSession);
 
             throw error;
         }
@@ -708,75 +795,65 @@ class SessionManager extends EventEmitter {
 
         const previousSolves = session.solves;
         const previousSolveCount = session.solveCount;
+        const n = previousSolves.length;
         const deletedSolveIds = [];
-        const useIndexedSelection = solveIdSet.size <= 5000
-            && solveIdSet.size < Math.max(1, session.solves.length / 4);
-        const scanWork = useIndexedSelection ? solveIdSet.size : session.solves.length;
-        const totalWork = scanWork + solveIdSet.size;
-        const reportProgress = (snapshot) => {
-            if (typeof onProgress !== 'function') return;
-            const effectiveTotalWork = Number.isFinite(snapshot.totalWork) ? snapshot.totalWork : totalWork;
-            const processed = Math.max(0, Math.min(effectiveTotalWork, snapshot.processed ?? 0));
-            onProgress({
-                action: 'delete',
-                selectedCount: solveIdSet.size,
-                totalWork: effectiveTotalWork,
-                ...snapshot,
-                percent: effectiveTotalWork > 0 ? (processed / effectiveTotalWork) * 100 : 100,
-            });
-        };
+        const remainingSolves = [];
+        let firstRemovedIndex = -1;
 
-        reportProgress({ phase: 'scanning', completed: 0, total: scanWork, processed: 0 });
-
-        let remainingSolves;
-        if (useIndexedSelection) {
-            const indexedEntries = [];
-            solveIdSet.forEach((solveId) => {
-                const indexed = getIndexedSolveEntry(session, solveId);
-                if (indexed) indexedEntries.push(indexed);
-            });
-            indexedEntries.sort((a, b) => a.index - b.index);
-            deletedSolveIds.push(...indexedEntries.map(({ solve }) => solve.id));
-            remainingSolves = session.solves.slice();
-            for (let index = indexedEntries.length - 1; index >= 0; index -= 1) {
-                remainingSolves.splice(indexedEntries[index].index, 1);
-            }
-            reportProgress({ phase: 'scanning', completed: scanWork, total: scanWork, processed: scanWork });
-        } else {
-            remainingSolves = [];
-            for (let index = 0; index < session.solves.length; index += 1) {
-                const solve = session.solves[index];
-                if (solveIdSet.has(solve.id)) {
-                    deletedSolveIds.push(solve.id);
-                } else {
-                    remainingSolves.push(solve);
-                }
-
-                const completed = index + 1;
-                if (completed % BULK_OPERATION_YIELD_INTERVAL === 0 || completed === scanWork) {
-                    reportProgress({ phase: 'scanning', completed, total: scanWork, processed: completed });
-                    if (completed < scanWork) await waitForNextFrame();
-                }
+        // Single tight O(N) pass — ~2-4ms for 100k solves (no O(K*N) splice, no artificial rAF sleeps)
+        for (let index = 0; index < n; index += 1) {
+            const solve = previousSolves[index];
+            if (solveIdSet.has(solve.id)) {
+                if (firstRemovedIndex === -1) firstRemovedIndex = index;
+                deletedSolveIds.push(solve.id);
+            } else {
+                remainingSolves.push(solve);
             }
         }
 
         if (deletedSolveIds.length === 0) return 0;
 
+        const reportProgress = (snapshot) => {
+            if (typeof onProgress !== 'function') return;
+            onProgress({
+                action: 'delete',
+                selectedCount: deletedSolveIds.length,
+                totalWork: deletedSolveIds.length,
+                ...snapshot,
+            });
+        };
+
         this._markSolveDataMutation();
         session.solves = remainingSolves;
-        session.solveCount = Math.max(0, previousSolveCount - deletedSolveIds.length);
-        rebuildSolveIndexes(session);
+        session.solveCount = remainingSolves.length;
+        invalidateSolveIndexes(session);
 
         try {
-            reportProgress({ phase: 'writing', completed: 0, total: deletedSolveIds.length, processed: scanWork });
-            const deletePersistence = db.deleteSolves(deletedSolveIds, {
-                sessionIds: [session.id],
+            reportProgress({
+                phase: 'writing',
+                completed: 0,
+                total: deletedSolveIds.length,
+                processed: 0,
+                percent: 10,
+            });
+
+            const deletePersistence = db.commitBulkSessionChanges([
+                {
+                    kind: 'replace',
+                    sessionId: session.id,
+                    solves: remainingSolves,
+                    startIndex: firstRemovedIndex,
+                    sorted: session.isSortedByTimestamp !== false,
+                },
+            ], {
                 onProgress: ({ completed, total }) => {
+                    const ratio = total > 0 ? completed / total : 1;
                     reportProgress({
                         phase: 'writing',
-                        completed,
-                        total,
-                        processed: scanWork + completed,
+                        completed: Math.round(deletedSolveIds.length * ratio),
+                        total: deletedSolveIds.length,
+                        processed: Math.round(deletedSolveIds.length * ratio),
+                        percent: 10 + Math.round(ratio * 90),
                     });
                 },
             });
@@ -787,7 +864,7 @@ class SessionManager extends EventEmitter {
         } catch (error) {
             session.solves = previousSolves;
             session.solveCount = previousSolveCount;
-            rebuildSolveIndexes(session);
+            invalidateSolveIndexes(session);
             throw error;
         }
 
@@ -795,7 +872,8 @@ class SessionManager extends EventEmitter {
             phase: 'complete',
             completed: deletedSolveIds.length,
             total: deletedSolveIds.length,
-            processed: totalWork,
+            processed: deletedSolveIds.length,
+            percent: 100,
         });
 
         this.emit('solveDeleted', deletedSolveIds);
@@ -811,123 +889,60 @@ class SessionManager extends EventEmitter {
         const solveIdSet = solveIds instanceof Set ? solveIds : new Set(solveIds);
         if (solveIdSet.size === 0) return 0;
 
-        const useIndexedSelection = solveIdSet.size <= 5000
-            && solveIdSet.size < Math.max(1, sourceSession.solves.length / 4);
-        let remainingSolves = [];
-        const movedSolves = [];
-        const totalScanCount = useIndexedSelection ? solveIdSet.size : sourceSession.solves.length;
-        const shouldSyncTargetSolves = Boolean(targetSession.solvesLoaded || targetSession.solveCount === 0);
-        const mergeTotal = shouldSyncTargetSolves ? (targetSession.solves.length + solveIdSet.size) : 0;
-        const totalWork = totalScanCount + mergeTotal + solveIdSet.size;
-        const reportProgress = (snapshot) => {
-            if (typeof onProgress !== 'function') return;
-            const effectiveTotalWork = Number.isFinite(snapshot.totalWork) ? snapshot.totalWork : totalWork;
-            const processed = Math.max(0, Math.min(effectiveTotalWork, snapshot.processed ?? 0));
-            onProgress({
-                action: 'move',
-                selectedCount: solveIdSet.size,
-                targetSessionId: targetSession.id,
-                targetSessionName: targetSession.name,
-                totalWork: effectiveTotalWork,
-                ...snapshot,
-                percent: effectiveTotalWork > 0 ? (processed / effectiveTotalWork) * 100 : 100,
-            });
-        };
-
-        reportProgress({
-            phase: 'scanning',
-            completed: 0,
-            total: totalScanCount,
-            processed: 0,
-        });
-
-        if (useIndexedSelection) {
-            const indexedEntries = [];
-            solveIdSet.forEach((solveId) => {
-                const indexed = getIndexedSolveEntry(sourceSession, solveId);
-                if (indexed) indexedEntries.push(indexed);
-            });
-            indexedEntries.sort((a, b) => a.index - b.index);
-            movedSolves.push(...indexedEntries.map(({ solve }) => solve));
-            remainingSolves = sourceSession.solves.slice();
-            for (let index = indexedEntries.length - 1; index >= 0; index -= 1) {
-                remainingSolves.splice(indexedEntries[index].index, 1);
-            }
-
-            reportProgress({
-                phase: 'scanning',
-                completed: totalScanCount,
-                total: totalScanCount,
-                processed: totalScanCount,
-            });
-        } else {
-            for (let index = 0; index < sourceSession.solves.length; index += 1) {
-                const solve = sourceSession.solves[index];
-                if (solveIdSet.has(solve.id)) {
-                    movedSolves.push(solve);
-                } else {
-                    remainingSolves.push(solve);
-                }
-
-                const completed = index + 1;
-                if (completed % BULK_OPERATION_YIELD_INTERVAL === 0 || completed === totalScanCount) {
-                    reportProgress({
-                        phase: 'scanning',
-                        completed,
-                        total: totalScanCount,
-                        processed: completed,
-                    });
-
-                    if (completed < totalScanCount) await waitForNextFrame();
-                }
-            }
-        }
-
-        if (movedSolves.length === 0) return 0;
-
-        this._markSolveDataMutation();
         const previousSourceSolves = sourceSession.solves;
         const previousSourceSolveCount = sourceSession.solveCount;
         const previousTargetSolves = targetSession.solves;
         const previousTargetSolveCount = targetSession.solveCount;
         const previousTargetSolvesLoaded = targetSession.solvesLoaded;
-        const actualTotalWork = totalScanCount + (shouldSyncTargetSolves ? (targetSession.solves.length + movedSolves.length) : 0) + movedSolves.length;
-        const progressBaseAfterScan = totalScanCount;
-        const progressBaseAfterMerge = progressBaseAfterScan + (shouldSyncTargetSolves ? (targetSession.solves.length + movedSolves.length) : 0);
+
+        const n = previousSourceSolves.length;
+        const remainingSolves = [];
+        const movedSolves = [];
+        let firstRemovedIndex = -1;
+
+        // Single tight O(N) pass — ~2-4ms for 100k solves (no O(K*N) splice, no artificial rAF sleeps)
+        for (let index = 0; index < n; index += 1) {
+            const solve = previousSourceSolves[index];
+            if (solveIdSet.has(solve.id)) {
+                if (firstRemovedIndex === -1) firstRemovedIndex = index;
+                movedSolves.push(solve);
+            } else {
+                remainingSolves.push(solve);
+            }
+        }
+
+        if (movedSolves.length === 0) return 0;
+
+        const reportProgress = (snapshot) => {
+            if (typeof onProgress !== 'function') return;
+            onProgress({
+                action: 'move',
+                selectedCount: movedSolves.length,
+                targetSessionId: targetSession.id,
+                targetSessionName: targetSession.name,
+                totalWork: movedSolves.length,
+                ...snapshot,
+            });
+        };
+
+        this._markSolveDataMutation();
+        const shouldSyncTargetSolves = Boolean(targetSession.solvesLoaded || targetSession.solveCount === 0);
 
         sourceSession.solves = remainingSolves;
-        sourceSession.solveCount = Math.max(0, previousSourceSolveCount - movedSolves.length);
+        sourceSession.solveCount = remainingSolves.length;
         targetSession.solveCount += movedSolves.length;
 
-        for (const solve of movedSolves) {
-            solve.sessionId = targetSession.id;
+        for (let i = 0; i < movedSolves.length; i += 1) {
+            movedSolves[i].sessionId = targetSession.id;
         }
-        rebuildSolveIndexes(sourceSession);
+        invalidateSolveIndexes(sourceSession);
 
+        let firstInsertedIndex = 0;
         if (shouldSyncTargetSolves) {
             targetSession.solvesLoaded = true;
-            reportProgress({
-                phase: 'merging',
-                completed: 0,
-                total: targetSession.solves.length + movedSolves.length,
-                processed: progressBaseAfterScan,
-                totalWork: actualTotalWork,
-            });
-
-            targetSession.solves = await mergeSolvesByTimestampWithProgress(
-                targetSession.solves,
-                movedSolves,
-                ({ completed, total }) => {
-                    reportProgress({
-                        phase: 'merging',
-                        completed,
-                        total,
-                        processed: progressBaseAfterScan + completed,
-                        totalWork: actualTotalWork,
-                    });
-                },
-            );
-            rebuildSolveIndexes(targetSession);
+            const mergeResult = mergeSolvesByTimestampFast(targetSession.solves, movedSolves);
+            firstInsertedIndex = mergeResult.firstChangedIndex;
+            setSessionSolves(targetSession, mergeResult.merged, true);
         }
 
         try {
@@ -935,19 +950,42 @@ class SessionManager extends EventEmitter {
                 phase: 'writing',
                 completed: 0,
                 total: movedSolves.length,
-                processed: progressBaseAfterMerge,
-                totalWork: actualTotalWork,
+                processed: 0,
+                percent: 10,
             });
 
-            const movePersistence = db.updateSolves(movedSolves, {
-                sourceSessionIds: [sourceSession.id],
+            const dbOps = [
+                {
+                    kind: 'replace',
+                    sessionId: sourceSession.id,
+                    solves: remainingSolves,
+                    startIndex: firstRemovedIndex,
+                    sorted: sourceSession.isSortedByTimestamp !== false,
+                },
+                shouldSyncTargetSolves
+                    ? {
+                        kind: 'replace',
+                        sessionId: targetSession.id,
+                        solves: targetSession.solves,
+                        startIndex: firstInsertedIndex,
+                        sorted: targetSession.isSortedByTimestamp !== false,
+                    }
+                    : {
+                        kind: 'mergeIntoUnloaded',
+                        sessionId: targetSession.id,
+                        incomingSolves: movedSolves,
+                    },
+            ];
+
+            const movePersistence = db.commitBulkSessionChanges(dbOps, {
                 onProgress: ({ completed, total }) => {
+                    const ratio = total > 0 ? completed / total : 1;
                     reportProgress({
                         phase: 'writing',
-                        completed,
-                        total,
-                        processed: progressBaseAfterMerge + completed,
-                        totalWork: actualTotalWork,
+                        completed: Math.round(movedSolves.length * ratio),
+                        total: movedSolves.length,
+                        processed: Math.round(movedSolves.length * ratio),
+                        percent: 10 + Math.round(ratio * 90),
                     });
                 },
             });
@@ -962,11 +1000,11 @@ class SessionManager extends EventEmitter {
             targetSession.solveCount = previousTargetSolveCount;
             targetSession.solvesLoaded = previousTargetSolvesLoaded;
 
-            for (const solve of movedSolves) {
-                solve.sessionId = sourceSession.id;
+            for (let i = 0; i < movedSolves.length; i += 1) {
+                movedSolves[i].sessionId = sourceSession.id;
             }
-            rebuildSolveIndexes(sourceSession);
-            if (shouldSyncTargetSolves) rebuildSolveIndexes(targetSession);
+            invalidateSolveIndexes(sourceSession);
+            if (shouldSyncTargetSolves) invalidateSolveIndexes(targetSession);
 
             throw error;
         }
@@ -975,8 +1013,8 @@ class SessionManager extends EventEmitter {
             phase: 'complete',
             completed: movedSolves.length,
             total: movedSolves.length,
-            processed: actualTotalWork,
-            totalWork: actualTotalWork,
+            processed: movedSolves.length,
+            percent: 100,
         });
 
         this.emit('solveMoved', {
@@ -1002,6 +1040,9 @@ class SessionManager extends EventEmitter {
         const session = this.getSessionById(sessionId);
         if (!session) return [];
 
+        const solves = session.solves;
+        if (solves.length === 0) return solves;
+
         const filter = settings.get('statsFilter');
         let cutoff = 0;
 
@@ -1016,9 +1057,18 @@ class SessionManager extends EventEmitter {
                 cutoff = getStartOfMonth();
                 break;
             case 'custom': {
-                const customFilter = parseCustomStatsFilter(settings.get('customFilterDuration'));
+                const customDuration = settings.get('customFilterDuration');
+                const customFilter = parseCustomStatsFilter(customDuration);
                 if (customFilter?.mode === 'count') {
-                    return session.solves.slice(-customFilter.solveCount);
+                    const count = customFilter.solveCount;
+                    if (count >= solves.length) return solves;
+                    const cacheKey = `count:${count}:${this._solveMutationGeneration}`;
+                    if (session._filteredCache?.key === cacheKey) {
+                        return session._filteredCache.result;
+                    }
+                    const result = solves.slice(-count);
+                    session._filteredCache = { key: cacheKey, result };
+                    return result;
                 }
                 if (customFilter?.mode === 'duration') {
                     cutoff = Date.now() - customFilter.durationMs;
@@ -1029,7 +1079,26 @@ class SessionManager extends EventEmitter {
                 cutoff = 0;
         }
 
-        return session.solves.filter(s => s.timestamp >= cutoff);
+        if (cutoff === 0 && session.allTimestampsNonNegative !== false) {
+            return solves;
+        }
+
+        if (filter !== 'custom') {
+            const cacheKey = `${filter}:${cutoff}:${this._solveMutationGeneration}`;
+            if (session._filteredCache?.key === cacheKey) {
+                return session._filteredCache.result;
+            }
+
+            const result = session.isSortedByTimestamp !== false
+                ? solves.slice(findFirstTimestampIndex(solves, cutoff))
+                : solves.filter((s) => s.timestamp >= cutoff);
+            session._filteredCache = { key: cacheKey, result };
+            return result;
+        }
+
+        return session.isSortedByTimestamp !== false
+            ? solves.slice(findFirstTimestampIndex(solves, cutoff))
+            : solves.filter((s) => s.timestamp >= cutoff);
     }
 
     /**

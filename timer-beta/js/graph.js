@@ -1,6 +1,6 @@
-import { formatTime, getEffectiveTime, EventEmitter } from './utils.js?v=2026080901';
-import { settings } from './settings.js?v=2026080901';
-import { parseGraphStatType } from './stats.js?v=2026080901';
+import { formatTime, getEffectiveTime, EventEmitter } from './utils.js?v=2026120904';
+import { settings } from './settings.js?v=2026120904';
+import { parseGraphStatType } from './stats.js?v=2026120904';
 
 /**
  * Time trend graph with pan/zoom controls.
@@ -958,12 +958,18 @@ function getCachedRollingSeries(statType, allTimes) {
     return values;
 }
 
-function getLineStatValue(statType, index, allTimes) {
-    const perSolve = _getPerSolve(index);
+function getLineSeries(statType, allTimes) {
+    if (_statsCache && statType !== 'mean' && typeof _statsCache.getRollingStatValues === 'function') {
+        return _statsCache.getRollingStatValues(statType);
+    }
 
-    if (statType === 'ao5' && perSolve) return perSolve.ao5;
-    if (statType === 'ao12' && perSolve) return perSolve.ao12;
-    if (statType === 'ao100' && perSolve) return perSolve.ao100;
+    return getCachedRollingSeries(statType, allTimes);
+}
+
+function getLineStatValue(statType, index, allTimes) {
+    if (_statsCache && statType !== 'mean' && typeof _statsCache.getRollingStatValueAt === 'function') {
+        return _statsCache.getRollingStatValueAt(statType, index);
+    }
 
     return getCachedRollingSeries(statType, allTimes)[index];
 }
@@ -1020,38 +1026,61 @@ function render() {
         ? Math.floor(startIdx / ySampleStep) * ySampleStep
         : startIdx;
 
-    // Collect visible values for Y range
-    const visibleValues = [];
+    // Pre-resolve visible line series once per frame (reusing StatsCache directly)
+    const visibleLineSeries = [];
+    for (const line of lineDefinitions) {
+        if (!_lineVisibility[line.id]) continue;
+        visibleLineSeries.push({
+            id: line.id,
+            statType: line.statType,
+            series: getLineSeries(line.statType, allTimes),
+        });
+    }
+
+    // Collect Y range directly without allocating a visibleValues array
+    let dataMin = Infinity;
+    let dataMax = -Infinity;
+    let hasVisibleData = false;
     for (let i = ySampleStart; i <= endIdx; i += ySampleStep) {
         if (i < startIdx) continue;
-        const t = allTimes[i];
-        if (_lineVisibility.time && t !== Infinity) visibleValues.push(t);
-        for (const line of lineDefinitions) {
-            if (!_lineVisibility[line.id]) continue;
-            const value = getLineStatValue(line.statType, i, allTimes);
-            if (value != null && value !== Infinity) visibleValues.push(value);
+        if (_lineVisibility.time) {
+            const t = allTimes[i];
+            if (t !== Infinity) {
+                if (t < dataMin) dataMin = t;
+                if (t > dataMax) dataMax = t;
+                hasVisibleData = true;
+            }
+        }
+        for (let k = 0; k < visibleLineSeries.length; k += 1) {
+            const value = visibleLineSeries[k].series[i];
+            if (value != null && value !== Infinity) {
+                if (value < dataMin) dataMin = value;
+                if (value > dataMax) dataMax = value;
+                hasVisibleData = true;
+            }
         }
     }
 
     if (ySampleStep > 1 && endIdx !== startIdx) {
-        const t = allTimes[endIdx];
-        if (_lineVisibility.time && t !== Infinity) visibleValues.push(t);
-        for (const line of lineDefinitions) {
-            if (!_lineVisibility[line.id]) continue;
-            const value = getLineStatValue(line.statType, endIdx, allTimes);
-            if (value != null && value !== Infinity) visibleValues.push(value);
+        if (_lineVisibility.time) {
+            const t = allTimes[endIdx];
+            if (t !== Infinity) {
+                if (t < dataMin) dataMin = t;
+                if (t > dataMax) dataMax = t;
+                hasVisibleData = true;
+            }
+        }
+        for (let k = 0; k < visibleLineSeries.length; k += 1) {
+            const value = visibleLineSeries[k].series[endIdx];
+            if (value != null && value !== Infinity) {
+                if (value < dataMin) dataMin = value;
+                if (value > dataMax) dataMax = value;
+                hasVisibleData = true;
+            }
         }
     }
 
-    if (visibleValues.length === 0) return;
-
-    let dataMin = visibleValues[0];
-    let dataMax = visibleValues[0];
-    for (let i = 1; i < visibleValues.length; i++) {
-        const v = visibleValues[i];
-        if (v < dataMin) dataMin = v;
-        if (v > dataMax) dataMax = v;
-    }
+    if (!hasVisibleData) return;
     const dataRange = dataMax - dataMin || 1000;
 
     // Apply Y zoom/pan
@@ -1140,10 +1169,10 @@ function render() {
 
     // Lines
     if (_lineVisibility.time) drawLine(i => allTimes[i], COLORS.time, 2, false);
-    lineDefinitions.forEach((line) => {
-        if (!_lineVisibility[line.id]) return;
-        drawLine((i) => getLineStatValue(line.statType, i, allTimes), COLORS[line.id]);
-    });
+    for (let k = 0; k < visibleLineSeries.length; k += 1) {
+        const { id, series } = visibleLineSeries[k];
+        drawLine((i) => series[i], COLORS[id]);
+    }
 
     const activeMarkers = [];
     if (activeIndex >= startIdx && activeIndex <= endIdx) {

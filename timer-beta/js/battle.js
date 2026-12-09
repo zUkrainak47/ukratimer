@@ -1,5 +1,5 @@
-import { load, remove, save } from './storage.js?v=2026080901';
-import { EventEmitter, formatTime, generateId } from './utils.js?v=2026080901';
+import { load, remove, save } from './storage-kv.js?v=2026120904';
+import { EventEmitter, formatTime, generateId } from './utils.js?v=2026120904';
 
 const STORAGE_KEYS = Object.freeze({
     accountId: 'battleAccountId',
@@ -1363,11 +1363,20 @@ class BattleManager extends EventEmitter {
     }
 
     handleLocalSolveDeleted(solveIdOrIds) {
-        const solveIds = (Array.isArray(solveIdOrIds) ? solveIdOrIds : [solveIdOrIds])
-            .map((solveId) => String(solveId ?? '').trim())
-            .filter(Boolean);
         const pending = this._pendingSolveUpload;
-        if (!pending?.localSolveId || !solveIds.includes(pending.localSolveId)) {
+        if (!pending?.localSolveId) {
+            return false;
+        }
+        const targetId = pending.localSolveId;
+        const list = Array.isArray(solveIdOrIds) ? solveIdOrIds : [solveIdOrIds];
+        let matched = false;
+        for (let i = 0; i < list.length; i += 1) {
+            if (String(list[i] ?? '').trim() === targetId) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) {
             return false;
         }
 

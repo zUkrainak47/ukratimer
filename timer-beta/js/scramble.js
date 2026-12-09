@@ -1,14 +1,25 @@
-import { load, save } from './storage.js?v=2026080901';
-import { createSubsetScramble } from './subset-scramblers.js?v=2026080901';
-import { createPllCaseScramble, PLL_CASE_IDS, sanitizePllCaseSelection } from './pll-cases.js?v=2026080901';
-import { createOllCaseScramble, OLL_CASE_IDS, sanitizeOllCaseSelection } from './oll-cases.js?v=2026080901';
+import { load, save } from './storage-kv.js?v=2026120904';
+import {
+    OLL_CASE_IDS,
+    PLL_CASE_IDS,
+    sanitizeOllCaseSelection,
+    sanitizePllCaseSelection,
+} from './trainer-case-ids.js?v=2026120904';
 
-let randomScrambleForEvent;
-let _cubingInitPromise = null;
-let _cubingUnavailable = false;
-let _cubingFallbackWarned = false;
-let _scrambowCtor = null;
-let _scrambowInitPromise = null;
+const ASSET_VERSION = '2026120904';
+const SCRAMBLE_WORKER_URL = new URL(`./scramblers/scramble-worker.js?v=${ASSET_VERSION}`, import.meta.url);
+const HEAVY_WORKER_SCRAMBLE_TYPES = new Set(['444', 'fto']);
+const BACKGROUND_444_PRECACHE_DELAY_MS = 3500;
+
+const _scrambleWorkers = { fast: null, heavy: null };
+let _workerRequestId = 0;
+const _workerPendingRequests = { fast: new Map(), heavy: new Map() };
+const _warmedHeavyTypes = new Set();
+let _background444PreCacheScheduled = false;
+let _background444Promise = null;
+let _subsetScramblersPromise = null;
+let _ollCasesPromise = null;
+let _pllCasesPromise = null;
 const _queueFillPromises = new Map();
 const _bootstrapQueueFillScheduled = new Set();
 const _queueFillScheduled = new Set();
@@ -17,21 +28,13 @@ let _scrambleRequestRevision = 0;
 const LEGACY_SCRAMBLE_QUEUE_STORAGE_KEY = 'scrambleQueue333';
 const SCRAMBLE_QUEUES_STORAGE_KEY = 'scrambleQueues';
 const SCRAMBLE_TYPE_STORAGE_KEY = 'scrambleType';
-const CUBING_WARMUP_STATE_STORAGE_KEY = 'cubingWarmupState';
 const PLL_CASE_SELECTION_STORAGE_KEY = 'pllCaseSelection';
 const OLL_CASE_SELECTION_STORAGE_KEY = 'ollCaseSelection';
 const SCRAMBLE_QUEUE_TARGET = 6;
 const SCRAMBLE_QUEUE_MAX = 12;
-const SUBSET_REDRAW_LIMIT = 24;
 const PLL_CASE_ID_SET = new Set(PLL_CASE_IDS);
 const OLL_CASE_ID_SET = new Set(OLL_CASE_IDS);
-const CUBING_SCRAMBLE_MODULE_SRC = 'https://cdn.cubing.net/v0/js/cubing/scramble';
-const SCRAMBOW_SCRIPT_SRC = 'https://unpkg.com/scrambow@1.8.1/dist/scrambow.js';
 const SUBSET_BOOTSTRAP_QUEUE_FILL_DELAY_MS = 280;
-const CUBING_WARMUP_VERSION = '2026-04-01';
-const SCRAMBOW_BATCH_SIZE = 12;
-const CUBING_BATCH_CONCURRENCY = 12;
-const SUBSET_BATCH_YIELD_INTERVAL = 12;
 const CUSTOM_BATCH_SIZE = 12;
 const TWO_BY_TWO_STANDARD_SCRAMBLE_TYPE = '222';
 const TWO_BY_TWO_RUF_FACES = new Set(['R', 'U', 'F']);
@@ -60,23 +63,23 @@ const IDENTITY_FACE_MAP = Object.freeze({ U: 'U', R: 'R', F: 'F', D: 'D', L: 'L'
 const CUBE_FACE_NAMES = Object.freeze(['U', 'R', 'F', 'D', 'L', 'B']);
 
 export const SCRAMBLE_TYPE_OPTIONS = Object.freeze([
-    { id: '333', menuLabel: '3x3x3', buttonLabel: '3x3x3', generator: 'cubing', eventId: '333' },
-    { id: '222', menuLabel: '2x2x2', buttonLabel: '2x2x2', generator: 'cubing', eventId: '222' },
-    { id: '444', menuLabel: '4x4x4', buttonLabel: '4x4x4', generator: 'cubing', eventId: '444' },
-    { id: '555', menuLabel: '5x5x5', buttonLabel: '5x5x5', generator: 'cubing', eventId: '555' },
-    { id: '666', menuLabel: '6x6x6', buttonLabel: '6x6x6', generator: 'cubing', eventId: '666' },
-    { id: '777', menuLabel: '7x7x7', buttonLabel: '7x7x7', generator: 'cubing', eventId: '777' },
-    { id: 'pyram', menuLabel: 'Pyraminx', buttonLabel: 'Pyra', generator: 'cubing', eventId: 'pyram' },
-    { id: 'minx', menuLabel: 'Megaminx', buttonLabel: 'Mega', generator: 'cubing', eventId: 'minx' },
-    { id: 'skewb', menuLabel: 'Skewb', buttonLabel: 'Skewb', generator: 'cubing', eventId: 'skewb' },
-    { id: 'sq1', menuLabel: 'Square-1', buttonLabel: 'Sq-1', generator: 'cubing', eventId: 'sq1' },
-    { id: 'clock', menuLabel: 'Clock', buttonLabel: 'Clock', generator: 'cubing', eventId: 'clock' },
-    { id: 'fto', menuLabel: 'FTO', buttonLabel: 'FTO', generator: 'cubing', eventId: 'fto' },
+    { id: '333', menuLabel: '3x3x3', buttonLabel: '3x3x3', generator: 'worker', eventId: '333' },
+    { id: '222', menuLabel: '2x2x2', buttonLabel: '2x2x2', generator: 'worker', eventId: '222' },
+    { id: '444', menuLabel: '4x4x4', buttonLabel: '4x4x4', generator: 'worker', eventId: '444' },
+    { id: '555', menuLabel: '5x5x5', buttonLabel: '5x5x5', generator: 'worker', eventId: '555' },
+    { id: '666', menuLabel: '6x6x6', buttonLabel: '6x6x6', generator: 'worker', eventId: '666' },
+    { id: '777', menuLabel: '7x7x7', buttonLabel: '7x7x7', generator: 'worker', eventId: '777' },
+    { id: 'pyram', menuLabel: 'Pyraminx', buttonLabel: 'Pyra', generator: 'worker', eventId: 'pyram' },
+    { id: 'minx', menuLabel: 'Megaminx', buttonLabel: 'Mega', generator: 'worker', eventId: 'minx' },
+    { id: 'skewb', menuLabel: 'Skewb', buttonLabel: 'Skewb', generator: 'worker', eventId: 'skewb' },
+    { id: 'sq1', menuLabel: 'Square-1', buttonLabel: 'Sq-1', generator: 'worker', eventId: 'sq1' },
+    { id: 'clock', menuLabel: 'Clock', buttonLabel: 'Clock', generator: 'worker', eventId: 'clock' },
+    { id: 'fto', menuLabel: 'FTO', buttonLabel: 'FTO', generator: 'worker', eventId: 'fto' },
     { id: 'll', menuLabel: 'OLL', buttonLabel: 'OLL', generator: 'trainer' },
-    { id: 'cmll', menuLabel: 'CMLL', buttonLabel: 'CMLL', generator: 'scrambow' },
+    { id: 'cmll', menuLabel: 'CMLL', buttonLabel: 'CMLL', generator: 'worker' },
     { id: 'pll', menuLabel: 'PLL', buttonLabel: 'PLL', generator: 'trainer' },
-    { id: 'zbll', menuLabel: 'ZBLL', buttonLabel: 'ZBLL', generator: 'scrambow' },
-    { id: 'lsll', menuLabel: 'LSLL', buttonLabel: 'LSLL', generator: 'scrambow' },
+    { id: 'zbll', menuLabel: 'ZBLL', buttonLabel: 'ZBLL', generator: 'worker' },
+    { id: 'lsll', menuLabel: 'LSLL', buttonLabel: 'LSLL', generator: 'worker' },
     { id: '222cll', menuLabel: 'CLL', buttonLabel: 'CLL', generator: 'custom' },
     { id: '222eg1', menuLabel: 'EG1', buttonLabel: 'EG1', generator: 'custom' },
     { id: '222eg2', menuLabel: 'EG2', buttonLabel: 'EG2', generator: 'custom' },
@@ -84,29 +87,10 @@ export const SCRAMBLE_TYPE_OPTIONS = Object.freeze([
 ]);
 
 const SCRAMBLE_TYPE_SET = new Set(SCRAMBLE_TYPE_OPTIONS.map((option) => option.id));
-const SCRAMBOW_SUBSET_TYPES = new Set(
+const WORKER_SCRAMBLE_TYPES = new Set(
     SCRAMBLE_TYPE_OPTIONS
-        .filter((option) => option.generator === 'scrambow')
+        .filter((option) => option.generator === 'worker')
         .map((option) => option.id),
-);
-const SCRAMBOW_SUPPORTED_TYPES = new Set([
-    '222',
-    '333',
-    '444',
-    '555',
-    '666',
-    '777',
-    'clock',
-    'minx',
-    'pyram',
-    'skewb',
-    'sq1',
-    ...SCRAMBOW_SUBSET_TYPES,
-]);
-const CUBING_SCRAMBLE_EVENTS = new Map(
-    SCRAMBLE_TYPE_OPTIONS
-        .filter((option) => option.generator === 'cubing')
-        .map((option) => [option.id, option.eventId]),
 );
 const SCRAMBLE_QUEUE_TYPES = Object.freeze(SCRAMBLE_TYPE_OPTIONS.map((option) => option.id));
 const SCRAMBLE_QUEUE_TYPE_SET = new Set(SCRAMBLE_QUEUE_TYPES);
@@ -117,7 +101,6 @@ const CUSTOM_SUBSET_SCRAMBLE_TYPES = new Set(
         .map((option) => option.id),
 );
 
-const _scrambowInstances = new Map();
 const _legacy333ScrambleQueue = sanitizeScrambleQueue(load(LEGACY_SCRAMBLE_QUEUE_STORAGE_KEY, []));
 const _scrambleQueues = sanitizeScrambleQueues(load(SCRAMBLE_QUEUES_STORAGE_KEY, null), _legacy333ScrambleQueue);
 let _scrambleType = sanitizeScrambleType(load(SCRAMBLE_TYPE_STORAGE_KEY, '333'));
@@ -128,7 +111,6 @@ const _caseSelectionRevisions = { ll: 0, pll: 0 };
 let _currentScramble = null;
 let _prevScramble = null;
 let _isViewingPrev = false;
-let _cubingWarmupPromise = null;
 
 function sanitizeScrambleQueue(value, type = null) {
     if (!Array.isArray(value)) return [];
@@ -250,10 +232,6 @@ function createAbortError() {
     return error;
 }
 
-function isAbortError(error) {
-    return error?.name === 'AbortError';
-}
-
 function throwIfBatchGenerationAborted(signal) {
     if (signal?.aborted) {
         throw createAbortError();
@@ -264,35 +242,6 @@ function reportBatchGenerationProgress(onProgress, completed, total) {
     if (typeof onProgress === 'function') {
         onProgress({ completed, total });
     }
-}
-
-function isLocalDevelopmentRuntime() {
-    if (typeof window === 'undefined') return false;
-
-    const hostname = window.location?.hostname ?? '';
-    return window.location?.protocol === 'file:'
-        || hostname === 'localhost'
-        || hostname === '127.0.0.1'
-        || hostname === '0.0.0.0'
-        || hostname === '::1'
-        || hostname === '[::1]';
-}
-
-function warnCubingFallback(message, error = null) {
-    if (_cubingFallbackWarned) return;
-
-    if (error) {
-        console.warn(message, error);
-    } else {
-        console.warn(message);
-    }
-
-    _cubingFallbackWarned = true;
-}
-
-function isOnlyUpperFaceTurnsScramble(scramble) {
-    const tokens = normalizeScrambleText(scramble).split(' ').filter(Boolean);
-    return tokens.length > 0 && tokens.every((token) => /^U(?:2|'|)?$/.test(token));
 }
 
 function getScrambleQueue(type) {
@@ -315,194 +264,172 @@ function persistScrambleType() {
     save(SCRAMBLE_TYPE_STORAGE_KEY, _scrambleType);
 }
 
-function sanitizeCubingWarmupState(value) {
-    const warmedTypes = Array.isArray(value?.warmedTypes)
-        ? value.warmedTypes.filter((type) => CUBING_SCRAMBLE_EVENTS.has(type))
-        : [];
+// ──── Local Self-Hosted Web Worker Scrambler Engine (Fast + Dedicated Heavy Pools) ────
 
-    if (value?.version !== CUBING_WARMUP_VERSION) {
-        return {
-            version: CUBING_WARMUP_VERSION,
-            warmedTypes: [],
-        };
-    }
-
-    return {
-        version: CUBING_WARMUP_VERSION,
-        warmedTypes: [...new Set(warmedTypes)],
-    };
+function getWorkerPoolKey(type) {
+    return HEAVY_WORKER_SCRAMBLE_TYPES.has(sanitizeScrambleType(type)) ? 'heavy' : 'fast';
 }
 
-function loadCubingWarmupState() {
-    return sanitizeCubingWarmupState(load(CUBING_WARMUP_STATE_STORAGE_KEY, null));
-}
+function createWorkerMessageHandler(poolKey) {
+    return (event) => {
+        const data = event.data || {};
+        const pendingMap = _workerPendingRequests[poolKey];
+        const entry = pendingMap.get(data.id);
+        if (!entry) return;
 
-function persistCubingWarmupState(state) {
-    save(CUBING_WARMUP_STATE_STORAGE_KEY, sanitizeCubingWarmupState(state));
-}
-
-function markCubingTypeWarmed(type) {
-    const normalizedType = sanitizeScrambleType(type);
-    if (!CUBING_SCRAMBLE_EVENTS.has(normalizedType)) return;
-
-    const state = loadCubingWarmupState();
-    if (state.warmedTypes.includes(normalizedType)) return;
-
-    state.warmedTypes.push(normalizedType);
-    persistCubingWarmupState(state);
-}
-
-function getCubingWarmupTypesRemaining() {
-    const state = loadCubingWarmupState();
-    return [...CUBING_SCRAMBLE_EVENTS.keys()].filter((type) => !state.warmedTypes.includes(type));
-}
-
-function getCubingWarmupSnapshot(status = 'idle', currentType = null) {
-    const remainingTypes = getCubingWarmupTypesRemaining();
-    const total = CUBING_SCRAMBLE_EVENTS.size;
-    return {
-        status,
-        currentType,
-        total,
-        remainingTypes,
-        completed: total - remainingTypes.length,
-        isComplete: remainingTypes.length === 0,
-    };
-}
-
-async function initCubingScrambler() {
-    if (randomScrambleForEvent) return randomScrambleForEvent;
-    if (_cubingUnavailable) {
-        throw new Error('cubing.js scrambler is unavailable.');
-    }
-    if (_cubingInitPromise) return _cubingInitPromise;
-
-    _cubingInitPromise = (async () => {
-        try {
-            const module = await import(CUBING_SCRAMBLE_MODULE_SRC);
-            randomScrambleForEvent = module.randomScrambleForEvent;
-            return randomScrambleForEvent;
-        } catch (e) {
-            console.error('Failed to load cubing.js scramble module:', e);
-            throw e;
-        } finally {
-            if (!randomScrambleForEvent) {
-                _cubingInitPromise = null;
-            }
-        }
-    })();
-
-    return _cubingInitPromise;
-}
-
-function resolveScrambowCtor() {
-    if (_scrambowCtor) return _scrambowCtor;
-    if (typeof window === 'undefined') return null;
-
-    const maybeCtor = window.scrambow?.Scrambow;
-    if (typeof maybeCtor === 'function') {
-        _scrambowCtor = maybeCtor;
-    }
-
-    return _scrambowCtor;
-}
-
-async function initScrambow() {
-    const existingCtor = resolveScrambowCtor();
-    if (existingCtor) return existingCtor;
-    if (_scrambowInitPromise) return _scrambowInitPromise;
-
-    _scrambowInitPromise = new Promise((resolve, reject) => {
-        let script = document.querySelector('script[data-scrambow-loader="true"]');
-
-        if (script?.dataset.scrambowFailed === 'true') {
-            script.remove();
-            script = null;
-        }
-
-        const cleanup = () => {
-            script?.removeEventListener('load', handleLoad);
-            script?.removeEventListener('error', handleError);
-        };
-
-        const handleLoad = () => {
-            cleanup();
-            const ctor = resolveScrambowCtor();
-            if (ctor) {
-                if (script) script.dataset.scrambowLoaded = 'true';
-                resolve(ctor);
-                return;
-            }
-            reject(new Error('Scrambow loaded without exposing Scrambow.'));
-        };
-
-        const handleError = () => {
-            cleanup();
-            if (script) {
-                script.dataset.scrambowFailed = 'true';
-                script.remove();
-            }
-            reject(new Error('Failed to load Scrambow script.'));
-        };
-
-        if (script?.dataset.scrambowLoaded === 'true') {
-            handleLoad();
+        if (data.progress && typeof entry.onProgress === 'function') {
+            entry.onProgress(data.progress);
             return;
         }
 
-        if (!script) {
-            script = document.createElement('script');
-            script.src = SCRAMBOW_SCRIPT_SRC;
-            script.async = true;
-            script.dataset.scrambowLoader = 'true';
-            document.head.append(script);
+        pendingMap.delete(data.id);
+        entry.cleanup?.();
+
+        if (data.ok) {
+            if (poolKey === 'heavy' && entry.type) {
+                _warmedHeavyTypes.add(entry.type);
+            }
+            entry.resolve(data);
+        } else {
+            entry.reject(new Error(data.error || 'Scramble worker error.'));
+        }
+    };
+}
+
+function createWorkerErrorHandler(poolKey) {
+    return (event) => {
+        const message = event?.message || 'Scramble worker crashed.';
+        const error = new Error(message);
+
+        const pendingMap = _workerPendingRequests[poolKey];
+        const pending = Array.from(pendingMap.values());
+        pendingMap.clear();
+        _scrambleWorkers[poolKey] = null;
+        if (poolKey === 'heavy') {
+            _warmedHeavyTypes.clear();
         }
 
-        script.addEventListener('load', handleLoad, { once: true });
-        script.addEventListener('error', handleError, { once: true });
-    }).finally(() => {
-        if (!_scrambowCtor) {
-            _scrambowInitPromise = null;
+        pending.forEach((entry) => {
+            entry.cleanup?.();
+            entry.reject(error);
+        });
+    };
+}
+
+function getOrCreateScrambleWorker(poolKey = 'fast') {
+    const normalizedPool = poolKey === 'heavy' ? 'heavy' : 'fast';
+    if (_scrambleWorkers[normalizedPool]) return _scrambleWorkers[normalizedPool];
+
+    if (typeof Worker !== 'function') {
+        throw new Error('Web Workers are unavailable in this runtime.');
+    }
+
+    // Adopt early pre-warmed worker started from index.html if it matches this pool
+    if (
+        typeof window !== 'undefined'
+        && window.__ukraScrambleWorker instanceof Worker
+        && (window.__ukraScrambleWorkerKind || 'fast') === normalizedPool
+    ) {
+        _scrambleWorkers[normalizedPool] = window.__ukraScrambleWorker;
+        delete window.__ukraScrambleWorker;
+        delete window.__ukraScrambleWorkerKind;
+    } else {
+        _scrambleWorkers[normalizedPool] = new Worker(SCRAMBLE_WORKER_URL);
+    }
+
+    _scrambleWorkers[normalizedPool].addEventListener('message', createWorkerMessageHandler(normalizedPool));
+    _scrambleWorkers[normalizedPool].addEventListener('error', createWorkerErrorHandler(normalizedPool));
+    return _scrambleWorkers[normalizedPool];
+}
+
+function postWorkerRequest(payload, { signal = null, onProgress = null } = {}) {
+    throwIfBatchGenerationAborted(signal);
+    const poolKey = getWorkerPoolKey(payload.type);
+    const worker = getOrCreateScrambleWorker(poolKey);
+    const pendingMap = _workerPendingRequests[poolKey];
+    const id = ++_workerRequestId;
+
+    return new Promise((resolve, reject) => {
+        const handleAbort = () => {
+            pendingMap.delete(id);
+            try {
+                worker.postMessage({ action: 'cancel', id });
+            } catch (_err) {
+                /* Ignore if worker already terminated */
+            }
+            reject(createAbortError());
+        };
+
+        const cleanup = signal
+            ? () => signal.removeEventListener('abort', handleAbort)
+            : null;
+
+        if (signal) {
+            signal.addEventListener('abort', handleAbort, { once: true });
         }
+
+        pendingMap.set(id, {
+            resolve,
+            reject,
+            onProgress,
+            cleanup,
+            type: sanitizeScrambleType(payload.type),
+        });
+        worker.postMessage({ ...payload, id });
     });
-
-    return _scrambowInitPromise;
 }
 
-async function createCubingScramble(eventId) {
-    const type = sanitizeScrambleType(eventId);
-    if (_cubingUnavailable) {
-        warnCubingFallback('cubing.js scrambler is unavailable; falling back to Scrambow for supported events.');
-        return createScrambowScramble(type);
-    }
-
-    if (isLocalDevelopmentRuntime() && SCRAMBOW_SUPPORTED_TYPES.has(type)) {
-        warnCubingFallback('Local development runtime detected; bypassing cubing.js worker and using Scrambow for supported events.');
-        return createScrambowScramble(type);
-    }
-
-    try {
-        if (!randomScrambleForEvent) {
-            await initCubingScrambler();
+async function createWorkerScramble(type) {
+    const normalizedType = sanitizeScrambleType(type);
+    if (normalizedType === '444' && _background444Promise) {
+        const inFlight = _background444Promise;
+        _background444Promise = null;
+        try {
+            const preCached = await inFlight;
+            if (preCached) return preCached;
+        } catch (_err) {
+            /* Fall through to fresh request */
         }
-
-        const alg = await randomScrambleForEvent(eventId);
-        markCubingTypeWarmed(type);
-        return normalizeGeneratedScrambleForType(type, alg.toString());
-    } catch (error) {
-        _cubingUnavailable = true;
-        _cubingInitPromise = null;
-        randomScrambleForEvent = null;
-
-        warnCubingFallback('cubing.js scrambler is unavailable; falling back to Scrambow for supported events.', error);
-
-        if (SCRAMBOW_SUPPORTED_TYPES.has(type)) {
-            return createScrambowScramble(type);
-        }
-
-        throw error;
     }
+    const response = await postWorkerRequest({ action: 'generate', type: normalizedType });
+    return normalizeGeneratedScrambleForType(normalizedType, response.scramble);
 }
+
+async function createWorkerScrambleBatch(type, count, { signal = null, onProgress = null } = {}) {
+    const response = await postWorkerRequest(
+        { action: 'generateBatch', type, count },
+        {
+            signal,
+            onProgress: ({ completed, total }) => reportBatchGenerationProgress(onProgress, completed, total),
+        },
+    );
+    throwIfBatchGenerationAborted(signal);
+    const rawList = Array.isArray(response.scrambles) ? response.scrambles : [];
+    return rawList.map((scramble) => normalizeGeneratedScrambleForType(type, scramble));
+}
+
+async function loadSubsetScramblers() {
+    if (!_subsetScramblersPromise) {
+        _subsetScramblersPromise = import(`./subset-scramblers.js?v=${ASSET_VERSION}`);
+    }
+    return _subsetScramblersPromise;
+}
+
+async function loadOllCasesModule() {
+    if (!_ollCasesPromise) {
+        _ollCasesPromise = import(`./oll-cases.js?v=${ASSET_VERSION}`);
+    }
+    return _ollCasesPromise;
+}
+
+async function loadPllCasesModule() {
+    if (!_pllCasesPromise) {
+        _pllCasesPromise = import(`./pll-cases.js?v=${ASSET_VERSION}`);
+    }
+    return _pllCasesPromise;
+}
+
+// ──── Scramble Queue Management ────
 
 function takeQueuedScramble(type) {
     const queue = getScrambleQueue(type);
@@ -659,112 +586,23 @@ async function generateNextScrambleForType(type) {
     return scramble;
 }
 
-function extractScrambleText(result) {
-    if (typeof result === 'string') return normalizeScrambleText(result);
-
-    if (result && typeof result === 'object') {
-        if (typeof result.scramble_string === 'string') return normalizeScrambleText(result.scramble_string);
-        if (typeof result.scramble === 'string') return normalizeScrambleText(result.scramble);
-    }
-
-    throw new Error('Scrambler returned an unsupported scramble format.');
-}
-
-function getScrambowInstance(type) {
-    if (!_scrambowCtor) {
-        throw new Error('Scrambow is not initialized.');
-    }
-
-    if (!_scrambowInstances.has(type)) {
-        _scrambowInstances.set(type, new _scrambowCtor(type));
-    }
-
-    return _scrambowInstances.get(type);
-}
-
-function getSingleScrambowScramble(type) {
-    const scrambler = getScrambowInstance(type);
-    const result = scrambler.get(1)?.[0];
-    return normalizeGeneratedScrambleForType(type, extractScrambleText(result));
-}
-
-function getScrambowBatchScrambles(type, count) {
-    const scrambler = getScrambowInstance(type);
-    const results = scrambler.get(count);
-    if (!Array.isArray(results)) return [];
-    return results.map((result) => normalizeGeneratedScrambleForType(type, extractScrambleText(result)));
-}
-
-async function createScrambowScramble(type) {
-    await initScrambow();
-
-    if (!SCRAMBOW_SUBSET_TYPES.has(type)) {
-        return getSingleScrambowScramble(type);
-    }
-
-    let lastScramble = '';
-
-    for (let attempt = 0; attempt < SUBSET_REDRAW_LIMIT; attempt += 1) {
-        const scramble = getSingleScrambowScramble(type);
-        if (!isOnlyUpperFaceTurnsScramble(scramble)) {
-            return scramble;
-        }
-        lastScramble = scramble;
-    }
-
-    console.warn(`Subset scrambler kept returning only-U moves for ${type}; using the last generated scramble.`);
-    return lastScramble;
-}
-
-async function createScrambowScrambleBatch(type, count, { signal = null, onProgress = null } = {}) {
-    await initScrambow();
-
-    if (SCRAMBOW_SUBSET_TYPES.has(type)) {
-        const scrambles = [];
-
-        while (scrambles.length < count) {
-            throwIfBatchGenerationAborted(signal);
-            scrambles.push(await createScrambowScramble(type));
-            reportBatchGenerationProgress(onProgress, scrambles.length, count);
-
-            if (scrambles.length < count && scrambles.length % SUBSET_BATCH_YIELD_INTERVAL === 0) {
-                await yieldBatchGenerationTurn();
-            }
-        }
-
-        return scrambles;
-    }
-
-    const scrambles = [];
-
-    while (scrambles.length < count) {
-        throwIfBatchGenerationAborted(signal);
-        const batchSize = Math.min(SCRAMBOW_BATCH_SIZE, count - scrambles.length);
-        const batch = getScrambowBatchScrambles(type, batchSize);
-        throwIfBatchGenerationAborted(signal);
-        scrambles.push(...batch);
-        reportBatchGenerationProgress(onProgress, scrambles.length, count);
-
-        if (scrambles.length < count) {
-            await yieldBatchGenerationTurn();
-        }
-    }
-
-    return scrambles;
-}
-
 async function createScrambleForType(type, { ignoreCaseSelection = false } = {}) {
     const normalizedType = sanitizeScrambleType(type);
     if (normalizedType === 'll') {
+        const { createOllCaseScramble } = await loadOllCasesModule();
         return createOllCaseScramble(ignoreCaseSelection ? OLL_CASE_IDS : _ollCaseSelection);
     }
     if (normalizedType === 'pll') {
+        const { createPllCaseScramble } = await loadPllCasesModule();
         return createPllCaseScramble(ignoreCaseSelection ? PLL_CASE_IDS : _pllCaseSelection);
     }
-    const cubingEventId = CUBING_SCRAMBLE_EVENTS.get(normalizedType);
-    if (cubingEventId) return createCubingScramble(cubingEventId);
-    if (SCRAMBOW_SUPPORTED_TYPES.has(normalizedType)) return createScrambowScramble(normalizedType);
-    if (CUSTOM_SUBSET_SCRAMBLE_TYPES.has(normalizedType)) return createSubsetScramble(normalizedType);
+    if (WORKER_SCRAMBLE_TYPES.has(normalizedType)) {
+        return createWorkerScramble(normalizedType);
+    }
+    if (CUSTOM_SUBSET_SCRAMBLE_TYPES.has(normalizedType)) {
+        const { createSubsetScramble } = await loadSubsetScramblers();
+        return createSubsetScramble(normalizedType);
+    }
     throw new Error(`Unsupported scramble type: ${type}`);
 }
 
@@ -877,64 +715,8 @@ export async function generateScrambleForType(type, { ignoreCaseSelection = fals
     return getGeneratedScrambleText(await generateNextScrambleForType(type));
 }
 
-async function createCubingScrambleBatch(eventId, count, { signal = null, onProgress = null } = {}) {
-    const type = sanitizeScrambleType(eventId);
-
-    if (_cubingUnavailable) {
-        warnCubingFallback('cubing.js scrambler is unavailable; falling back to Scrambow for supported events.');
-        return createScrambowScrambleBatch(type, count, { signal, onProgress });
-    }
-
-    if (isLocalDevelopmentRuntime() && SCRAMBOW_SUPPORTED_TYPES.has(type)) {
-        warnCubingFallback('Local development runtime detected; bypassing cubing.js worker and using Scrambow for supported events.');
-        return createScrambowScrambleBatch(type, count, { signal, onProgress });
-    }
-
-    try {
-        if (!randomScrambleForEvent) {
-            await initCubingScrambler();
-        }
-
-        const scrambles = [];
-
-        while (scrambles.length < count) {
-            throwIfBatchGenerationAborted(signal);
-            const batchSize = Math.min(CUBING_BATCH_CONCURRENCY, count - scrambles.length);
-            const batch = await Promise.all(
-                Array.from({ length: batchSize }, () => randomScrambleForEvent(eventId)),
-            );
-
-            throwIfBatchGenerationAborted(signal);
-            scrambles.push(...batch.map((alg) => normalizeGeneratedScrambleForType(type, alg.toString())));
-            markCubingTypeWarmed(type);
-            reportBatchGenerationProgress(onProgress, scrambles.length, count);
-
-            if (scrambles.length < count) {
-                await yieldBatchGenerationTurn();
-            }
-        }
-
-        return scrambles;
-    } catch (error) {
-        if (isAbortError(error)) {
-            throw error;
-        }
-
-        _cubingUnavailable = true;
-        _cubingInitPromise = null;
-        randomScrambleForEvent = null;
-
-        warnCubingFallback('cubing.js scrambler is unavailable; falling back to Scrambow for supported events.', error);
-
-        if (SCRAMBOW_SUPPORTED_TYPES.has(type)) {
-            return createScrambowScrambleBatch(type, count, { signal, onProgress });
-        }
-
-        throw error;
-    }
-}
-
 async function createCustomSubsetScrambleBatch(type, count, { signal = null, onProgress = null } = {}) {
+    const { createSubsetScramble } = await loadSubsetScramblers();
     const scrambles = [];
 
     while (scrambles.length < count) {
@@ -964,6 +746,9 @@ async function createCaseTrainerScrambleBatch(type, count, {
     const allowedCaseIds = type === 'll'
         ? (useCaseSelection ? _ollCaseSelection : OLL_CASE_IDS)
         : (useCaseSelection ? _pllCaseSelection : PLL_CASE_IDS);
+    const { createOllCaseScramble, createPllCaseScramble } = type === 'll'
+        ? await loadOllCasesModule()
+        : await loadPllCasesModule();
 
     while (scrambles.length < count) {
         throwIfBatchGenerationAborted(signal);
@@ -1004,13 +789,10 @@ export async function generateScrambleBatchForType(type, count, {
         return createCaseTrainerScrambleBatch(normalizedType, total, { signal, onProgress, useCaseSelection });
     }
 
-    const cubingEventId = CUBING_SCRAMBLE_EVENTS.get(normalizedType);
-    if (cubingEventId) {
-        return createCubingScrambleBatch(cubingEventId, total, { signal, onProgress });
+    if (WORKER_SCRAMBLE_TYPES.has(normalizedType)) {
+        return createWorkerScrambleBatch(normalizedType, total, { signal, onProgress });
     }
-    if (SCRAMBOW_SUPPORTED_TYPES.has(normalizedType)) {
-        return createScrambowScrambleBatch(normalizedType, total, { signal, onProgress });
-    }
+
     if (CUSTOM_SUBSET_SCRAMBLE_TYPES.has(normalizedType)) {
         return createCustomSubsetScrambleBatch(normalizedType, total, { signal, onProgress });
     }
@@ -1077,108 +859,96 @@ export function isCurrentScrambleManual() {
     return active ? active.isManual : false;
 }
 
-export function preloadScrambleEngines() {
-    const preloadTasks = [];
-
-    if (!randomScrambleForEvent && !_cubingUnavailable) {
-        preloadTasks.push(
-            initCubingScrambler().catch((error) => {
-                console.warn('Unable to preload cubing.js scramble module during startup.', error);
-                return null;
-            }),
-        );
-    }
-
-    if (!resolveScrambowCtor()) {
-        preloadTasks.push(
-            initScrambow().catch((error) => {
-                console.warn('Unable to preload Scrambow during startup.', error);
-                return null;
-            }),
-        );
-    }
-
-    return Promise.allSettled(preloadTasks);
+export function isScrambleTypeInitializingSolver(type = _scrambleType) {
+    const normalizedType = sanitizeScrambleType(type);
+    return HEAVY_WORKER_SCRAMBLE_TYPES.has(normalizedType)
+        && !_warmedHeavyTypes.has(normalizedType)
+        && getScrambleQueue(normalizedType).length === 0;
 }
 
-function yieldCubingWarmupTurn() {
-    return new Promise((resolve) => {
-        if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
-            window.requestAnimationFrame(() => resolve());
+function scheduleBackground444PreCache() {
+    if (_background444PreCacheScheduled) return;
+    if (typeof Worker !== 'function' || typeof window === 'undefined') return;
+    if (getScrambleQueue('444').length > 0) return;
+
+    _background444PreCacheScheduled = true;
+
+    const run = () => {
+        if (
+            getScrambleQueue('444').length > 0
+            || _queueFillPromises.has('444')
+            || _scrambleType === '444'
+            || _background444Promise
+        ) {
             return;
         }
 
-        window.setTimeout(resolve, 0);
-    });
+        const requestPromise = postWorkerRequest({ action: 'generate', type: '444' })
+            .then((response) => normalizeGeneratedScrambleForType('444', response.scramble))
+            .catch(() => null);
+
+        _background444Promise = requestPromise;
+
+        void requestPromise.then((scramble) => {
+            const wasConsumed = _background444Promise !== requestPromise;
+            if (!wasConsumed) {
+                _background444Promise = null;
+            }
+            if (!wasConsumed && scramble && getScrambleQueue('444').length === 0) {
+                getScrambleQueue('444').push(scramble);
+                persistScrambleQueues();
+            }
+        });
+    };
+
+    window.setTimeout(() => {
+        if (typeof window.requestIdleCallback === 'function') {
+            window.requestIdleCallback(run, { timeout: 2500 });
+            return;
+        }
+        run();
+    }, BACKGROUND_444_PRECACHE_DELAY_MS);
 }
 
-async function warmCubingScrambleType(type) {
-    const eventId = CUBING_SCRAMBLE_EVENTS.get(type);
-    if (!eventId) return false;
-    if (isLocalDevelopmentRuntime()) return false;
-
-    try {
-        _cubingUnavailable = false;
-        if (!randomScrambleForEvent) {
-            await initCubingScrambler();
-        }
-
-        await randomScrambleForEvent(eventId);
-        markCubingTypeWarmed(type);
-        return true;
-    } catch (error) {
-        _cubingInitPromise = null;
-        randomScrambleForEvent = null;
-        console.warn(`Unable to warm cubing.js scramble path for ${type}.`, error);
-        return false;
+export function preloadScrambleEngines(type = _scrambleType) {
+    const normalizedType = sanitizeScrambleType(type);
+    if (typeof Worker !== 'function') {
+        return Promise.resolve();
     }
+
+    if (WORKER_SCRAMBLE_TYPES.has(normalizedType)) {
+        try {
+            const poolKey = getWorkerPoolKey(normalizedType);
+            const worker = getOrCreateScrambleWorker(poolKey);
+            if (getScrambleQueue(normalizedType).length === 0) {
+                worker.postMessage({ action: 'prewarm', type: normalizedType });
+            }
+        } catch (error) {
+            console.warn('Unable to preload scramble worker during startup.', error);
+        }
+    }
+
+    scheduleBackground444PreCache();
+    return Promise.resolve();
 }
 
 export function needsCubingWarmup() {
-    if (isLocalDevelopmentRuntime()) return false;
-    return getCubingWarmupTypesRemaining().length > 0;
+    return false;
 }
 
 export async function runCubingWarmup(onProgress = null) {
-    if (_cubingWarmupPromise) return _cubingWarmupPromise;
-
-    const reportProgress = (status, currentType = null) => {
-        const snapshot = getCubingWarmupSnapshot(status, currentType);
-        if (typeof onProgress === 'function') {
-            onProgress(snapshot);
-        }
-        return snapshot;
+    const snapshot = {
+        status: 'complete',
+        currentType: null,
+        total: 0,
+        remainingTypes: [],
+        completed: 0,
+        isComplete: true,
     };
-
-    if (!needsCubingWarmup()) {
-        return reportProgress('complete');
+    if (typeof onProgress === 'function') {
+        onProgress(snapshot);
     }
-
-    _cubingWarmupPromise = (async () => {
-        reportProgress('starting');
-        const remainingTypes = getCubingWarmupTypesRemaining();
-
-        for (let index = 0; index < remainingTypes.length; index += 1) {
-            const type = remainingTypes[index];
-            reportProgress('running', type);
-
-            const warmed = await warmCubingScrambleType(type);
-            if (!warmed) {
-                return reportProgress('failed', type);
-            }
-
-            reportProgress('running', type);
-            if (index < remainingTypes.length - 1) {
-                await yieldCubingWarmupTurn();
-            }
-        }
-
-        return reportProgress('complete');
-    })().finally(() => {
-        _cubingWarmupPromise = null;
-    });
-
-    return _cubingWarmupPromise;
+    return snapshot;
 }
 
 function bootstrapInitialScrambleFromCache() {

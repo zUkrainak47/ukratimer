@@ -1,11 +1,36 @@
-import * as db from './db.js?v=2026080901';
+import * as db from './db.js?v=2026120904';
+
+const DAY_COUNTS_CACHE_KEY = 'cubetimer_dailyStreakDayCountsCache_v1';
+
+// Fast local-day boundary cache: avoids constructing Date objects & string padding
+// on consecutive chronological solve timestamps in the same local calendar day.
+let _cachedDayStartMs = NaN;
+let _cachedDayEndMs = NaN;
+let _cachedDayKey = '';
 
 export function toDayKey(timestamp) {
+    if (timestamp >= _cachedDayStartMs && timestamp < _cachedDayEndMs) {
+        return _cachedDayKey;
+    }
+
     const date = new Date(timestamp);
     const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
+    const monthIndex = date.getMonth();
+    const dayNum = date.getDate();
+
+    const startMs = new Date(year, monthIndex, dayNum).getTime();
+    const endMs = new Date(year, monthIndex, dayNum + 1).getTime();
+    const month = monthIndex < 9 ? `0${monthIndex + 1}` : String(monthIndex + 1);
+    const day = dayNum < 10 ? `0${dayNum}` : String(dayNum);
+    const key = `${year}-${month}-${day}`;
+
+    if (timestamp >= startMs && timestamp < endMs) {
+        _cachedDayStartMs = startMs;
+        _cachedDayEndMs = endMs;
+        _cachedDayKey = key;
+    }
+
+    return key;
 }
 
 export function dayKeyToTimestamp(dayKey) {
@@ -54,6 +79,38 @@ function decrementDayCount(dayCounts, dayKey) {
         dayCounts.set(dayKey, nextCount);
     } else {
         dayCounts.delete(dayKey);
+    }
+}
+
+function loadCachedDayCounts() {
+    if (typeof localStorage === 'undefined') return null;
+    try {
+        const raw = localStorage.getItem(DAY_COUNTS_CACHE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+        const map = new Map();
+        for (const [key, count] of Object.entries(parsed)) {
+            if (typeof key === 'string' && Number.isFinite(count) && count > 0) {
+                map.set(key, Math.floor(count));
+            }
+        }
+        return map;
+    } catch (_err) {
+        return null;
+    }
+}
+
+function saveCachedDayCounts(dayCounts) {
+    if (typeof localStorage === 'undefined') return;
+    try {
+        const obj = {};
+        dayCounts.forEach((count, key) => {
+            if (count > 0) obj[key] = count;
+        });
+        localStorage.setItem(DAY_COUNTS_CACHE_KEY, JSON.stringify(obj));
+    } catch (_err) {
+        /* Ignore storage quota errors */
     }
 }
 
@@ -124,15 +181,52 @@ export class DailyStreakStore {
     constructor() {
         this._solves = new Map();
         this._solveDayKeys = new Map();
-        this._dayCounts = new Map();
+        this._dayCounts = loadCachedDayCounts() || new Map();
         this._solvesHydrated = false;
+        this._dayEntriesLoaded = false;
         this._hydratePromise = null;
+        this._initPromise = null;
+        this._mutationSeq = 0;
+        this._persistTimer = 0;
     }
 
-    async init() {
-        const entries = await db.getSolveDayEntries();
-        this.replaceDayEntries(entries);
-        return this;
+    _schedulePersistDayCounts() {
+        if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
+            saveCachedDayCounts(this._dayCounts);
+            return;
+        }
+        if (this._persistTimer) return;
+        this._persistTimer = window.setTimeout(() => {
+            this._persistTimer = 0;
+            saveCachedDayCounts(this._dayCounts);
+        }, 250);
+    }
+
+    async init({ force = false } = {}) {
+        if (!force && this._dayEntriesLoaded) return this;
+        if (this._initPromise) {
+            await this._initPromise;
+            if (!force) return this;
+        }
+
+        const startMutationSeq = this._mutationSeq;
+        this._initPromise = db.getSolveDayEntries()
+            .then((entries) => {
+                // Only overwrite if no concurrent full hydration completed with newer data
+                if (!this._solvesHydrated || force) {
+                    this.replaceDayEntries(entries);
+                }
+                this._dayEntriesLoaded = true;
+                // If mutations happened while reading IDB, schedule a quiet follow-up reconcile
+                if (this._mutationSeq !== startMutationSeq) {
+                    this._dayEntriesLoaded = false;
+                }
+                return this;
+            })
+            .finally(() => {
+                this._initPromise = null;
+            });
+        return this._initPromise;
     }
 
     replaceDayEntries(entries) {
@@ -140,13 +234,19 @@ export class DailyStreakStore {
         this._solveDayKeys.clear();
         this._dayCounts.clear();
         this._solvesHydrated = false;
+        this._dayEntriesLoaded = true;
 
-        (Array.isArray(entries) ? entries : []).forEach((entry) => {
-            if (!entry?.id || !Number.isFinite(entry.timestamp)) return;
-            const dayKey = toDayKey(entry.timestamp);
-            this._solveDayKeys.set(entry.id, dayKey);
-            incrementDayCount(this._dayCounts, dayKey);
-        });
+        if (Array.isArray(entries)) {
+            for (let i = 0; i < entries.length; i += 1) {
+                const entry = entries[i];
+                if (!entry?.id || !Number.isFinite(entry.timestamp)) continue;
+                const dayKey = toDayKey(entry.timestamp);
+                this._solveDayKeys.set(entry.id, dayKey);
+                incrementDayCount(this._dayCounts, dayKey);
+            }
+        }
+
+        saveCachedDayCounts(this._dayCounts);
     }
 
     replaceAll(solves) {
@@ -154,10 +254,15 @@ export class DailyStreakStore {
         this._solveDayKeys.clear();
         this._dayCounts.clear();
         this._solvesHydrated = true;
+        this._dayEntriesLoaded = true;
 
-        (Array.isArray(solves) ? solves : []).forEach((solve) => {
-            this.upsertSolve(solve);
-        });
+        if (Array.isArray(solves)) {
+            for (let i = 0; i < solves.length; i += 1) {
+                this._upsertSolveInternal(solves[i]);
+            }
+        }
+
+        saveCachedDayCounts(this._dayCounts);
     }
 
     async ensureSolvesHydrated({ force = false } = {}) {
@@ -178,7 +283,7 @@ export class DailyStreakStore {
         return this._hydratePromise;
     }
 
-    upsertSolve(solve) {
+    _upsertSolveInternal(solve) {
         if (!solve?.id) return;
 
         const previousDayKey = this._solveDayKeys.get(solve.id);
@@ -198,14 +303,49 @@ export class DailyStreakStore {
         }
     }
 
+    upsertSolve(solve) {
+        if (!solve?.id) return;
+        this._mutationSeq += 1;
+        this._upsertSolveInternal(solve);
+        this._schedulePersistDayCounts();
+    }
+
+    updateMovedSolves(solves) {
+        // Moving solves between sessions never changes timestamps or daily counts;
+        // only update cached solve copies if full solve hydration is active.
+        if (!this._solvesHydrated || !Array.isArray(solves) || solves.length === 0) return;
+        for (let i = 0; i < solves.length; i += 1) {
+            const solve = solves[i];
+            if (!solve?.id) continue;
+            const existing = this._solves.get(solve.id);
+            if (existing) {
+                existing.sessionId = solve.sessionId;
+            }
+        }
+    }
+
     deleteSolve(solveIdOrIds) {
         const solveIds = Array.isArray(solveIdOrIds) ? solveIdOrIds : [solveIdOrIds];
-        solveIds.forEach((solveId) => {
-            if (!solveId) return;
-            decrementDayCount(this._dayCounts, this._solveDayKeys.get(solveId));
-            this._solveDayKeys.delete(solveId);
+        let unknownDeleted = false;
+        this._mutationSeq += 1;
+
+        for (let i = 0; i < solveIds.length; i += 1) {
+            const solveId = solveIds[i];
+            if (!solveId) continue;
+            const prevDayKey = this._solveDayKeys.get(solveId);
+            if (prevDayKey) {
+                decrementDayCount(this._dayCounts, prevDayKey);
+                this._solveDayKeys.delete(solveId);
+            } else if (!this._dayEntriesLoaded) {
+                unknownDeleted = true;
+            }
             this._solves.delete(solveId);
-        });
+        }
+
+        if (unknownDeleted) {
+            this._dayEntriesLoaded = false;
+        }
+        this._schedulePersistDayCounts();
     }
 
     getSolves() {

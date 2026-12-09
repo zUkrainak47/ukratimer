@@ -2,6 +2,7 @@ const DB_NAME = 'UkraTimerDB';
 const DB_VERSION = 2;
 const STORAGE_PREFIX = 'cubetimer_';
 const LOCAL_STORAGE_MIGRATION_SKIPPED_KEY = STORAGE_PREFIX + 'sessions_migration_skipped_v2';
+const DB_V2_READY_KEY = STORAGE_PREFIX + 'db_v2_ready';
 export const SOLVE_CHUNK_SIZE = 512;
 
 const DB_BLOCKED_UPGRADE_MESSAGE = 'UkraTimer needs to upgrade local storage, but another UkraTimer tab is still open. Close the other UkraTimer tabs, then reload this page.';
@@ -34,7 +35,10 @@ function _normalizeSolveTimestamp(solve) {
 function _compareSolvesByTimestamp(a, b) {
     const timeDiff = _normalizeSolveTimestamp(a) - _normalizeSolveTimestamp(b);
     if (timeDiff !== 0) return timeDiff;
-    return String(a?.id || '').localeCompare(String(b?.id || ''));
+    const idA = typeof a?.id === 'string' ? a.id : '';
+    const idB = typeof b?.id === 'string' ? b.id : '';
+    if (idA === idB) return 0;
+    return idA < idB ? -1 : 1;
 }
 
 function _generateSolveId(usedIds = null) {
@@ -118,10 +122,55 @@ function _buildSessionChunks(sessionId, solves, { sort = true } = {}) {
     return chunks;
 }
 
-function _flattenSessionChunkSolves(chunks, sessionId, { sort = true } = {}) {
-    const solves = (Array.isArray(chunks) ? chunks : [])
-        .flatMap((chunk) => _sanitizeChunkSolves(chunk.solves, sessionId));
-    if (sort) solves.sort(_compareSolvesByTimestamp);
+function _flattenSessionChunkSolves(chunks, sessionId, { sort = true, clone = false } = {}) {
+    if (!Array.isArray(chunks) || chunks.length === 0) return [];
+
+    let totalCount = 0;
+    for (let c = 0; c < chunks.length; c += 1) {
+        const list = chunks[c]?.solves;
+        if (Array.isArray(list)) totalCount += list.length;
+    }
+    if (totalCount === 0) return [];
+
+    const solves = new Array(totalCount);
+    let writeIndex = 0;
+    let isSorted = true;
+    let prevTimestamp = -Infinity;
+    let prevId = '';
+
+    for (let c = 0; c < chunks.length; c += 1) {
+        const list = chunks[c]?.solves;
+        if (!Array.isArray(list) || list.length === 0) continue;
+        for (let i = 0; i < list.length; i += 1) {
+            const raw = list[i];
+            const solve = clone
+                ? {
+                    ...raw,
+                    sessionId,
+                    ...(Array.isArray(raw?.phaseSplits) ? { phaseSplits: [...raw.phaseSplits] } : {}),
+                }
+                : raw;
+            if (!clone && solve && solve.sessionId !== sessionId) {
+                solve.sessionId = sessionId;
+            }
+            solves[writeIndex++] = solve;
+
+            if (sort && isSorted) {
+                const ts = _normalizeSolveTimestamp(solve);
+                const id = typeof solve?.id === 'string' ? solve.id : '';
+                if (ts < prevTimestamp || (ts === prevTimestamp && id < prevId)) {
+                    isSorted = false;
+                } else {
+                    prevTimestamp = ts;
+                    prevId = id;
+                }
+            }
+        }
+    }
+
+    if (sort && !isSorted) {
+        solves.sort(_compareSolvesByTimestamp);
+    }
     return solves;
 }
 
@@ -228,9 +277,22 @@ export async function openDB() {
         request.onerror = (event) => reject(event.target.error);
     });
 
-    await _migrateFromLocalStorage();
-    await _migrateLegacySolvesStore();
-    await _backfillSessionSolveCounts();
+    const hasLocalStorage = typeof localStorage !== 'undefined';
+    const hasLegacyLocalSessions = hasLocalStorage && Boolean(localStorage.getItem(STORAGE_PREFIX + 'sessions'));
+    const isAlreadyReady = hasLocalStorage && !hasLegacyLocalSessions && localStorage.getItem(DB_V2_READY_KEY) === '1';
+
+    if (!isAlreadyReady) {
+        await _migrateFromLocalStorage();
+        await _migrateLegacySolvesStore();
+        await _backfillSessionSolveCounts();
+        if (hasLocalStorage && !localStorage.getItem(STORAGE_PREFIX + 'sessions')) {
+            try {
+                localStorage.setItem(DB_V2_READY_KEY, '1');
+            } catch (_err) {
+                /* Ignore storage quota errors */
+            }
+        }
+    }
 
     return _db;
 }
@@ -350,6 +412,48 @@ export async function getAllSessions() {
     const sessions = await _getAll(db, 'sessions');
     sessions.sort(_compareSessions);
     return sessions;
+}
+
+/**
+ * Load all session metadata and (optionally) the active session's solves
+ * in a single readonly IndexedDB transaction for fast startup.
+ * @param {string|null} preferredActiveSessionId
+ * @returns {Promise<{ sessions: object[], activeSessionId: string|null, activeSolves: object[]|null }>}
+ */
+export async function loadBootstrapSessionData(preferredActiveSessionId = null) {
+    const db = await openDB();
+    const normalizedPreferredId = typeof preferredActiveSessionId === 'string' && preferredActiveSessionId
+        ? preferredActiveSessionId
+        : null;
+
+    const tx = db.transaction(normalizedPreferredId ? ['sessions', 'solveChunks'] : ['sessions'], 'readonly');
+    const sessionsPromise = _getAllFromStore(tx.objectStore('sessions'));
+    const chunksPromise = normalizedPreferredId
+        ? _getChunksFromStore(tx.objectStore('solveChunks'), normalizedPreferredId)
+        : Promise.resolve(null);
+
+    const [sessions, chunks] = await Promise.all([sessionsPromise, chunksPromise]);
+    await _txComplete(tx);
+
+    sessions.sort(_compareSessions);
+
+    const matchedSession = normalizedPreferredId
+        ? sessions.find((session) => session?.id === normalizedPreferredId)
+        : null;
+
+    if (!matchedSession) {
+        return {
+            sessions,
+            activeSessionId: null,
+            activeSolves: null,
+        };
+    }
+
+    return {
+        sessions,
+        activeSessionId: matchedSession.id,
+        activeSolves: _flattenSessionChunkSolves(chunks, matchedSession.id),
+    };
 }
 
 export async function addSession(session) {
@@ -538,7 +642,7 @@ export async function addSolve(solve) {
     return _txComplete(tx);
 }
 
-export async function updateSolve(solve) {
+export async function updateSolve(solve, { solveIndex = null } = {}) {
     const sessionId = typeof solve?.sessionId === 'string' && solve.sessionId ? solve.sessionId : '';
     if (!solve?.id || !sessionId) return;
 
@@ -551,6 +655,25 @@ export async function updateSolve(solve) {
     const db = await openDB();
     const tx = db.transaction('solveChunks', 'readwrite');
     const chunkStore = tx.objectStore('solveChunks');
+
+    // Fast O(1) single-chunk lookup when caller provides solveIndex
+    if (Number.isInteger(solveIndex) && solveIndex >= 0) {
+        const targetChunkId = _chunkId(sessionId, Math.floor(solveIndex / SOLVE_CHUNK_SIZE));
+        const targetChunk = await _requestToPromise(chunkStore.get(targetChunkId));
+        if (targetChunk && Array.isArray(targetChunk.solves)) {
+            const expectedOffset = solveIndex % SOLVE_CHUNK_SIZE;
+            const hitIndex = targetChunk.solves[expectedOffset]?.id === storedSolve.id
+                ? expectedOffset
+                : targetChunk.solves.findIndex((entry) => entry?.id === storedSolve.id);
+            if (hitIndex !== -1) {
+                targetChunk.solves[hitIndex] = storedSolve;
+                chunkStore.put(targetChunk);
+                await _txComplete(tx);
+                return;
+            }
+        }
+    }
+
     const chunks = await _getChunksFromStore(chunkStore, sessionId);
 
     for (const chunk of chunks) {
@@ -908,19 +1031,95 @@ export async function replaceAllData(sessions, solves, { onProgress = null } = {
     return _txComplete(tx);
 }
 
-// ──── Helpers ────
+function _chunkTailRange(sessionId, fromChunkIndex) {
+    const startId = _chunkId(sessionId, Math.max(0, fromChunkIndex));
+    const prefix = `${sessionId}${CHUNK_ID_SEPARATOR}`;
+    return IDBKeyRange.bound(startId, `${prefix}\uffff`, false, false);
+}
 
-async function _replaceSessionChunksInTransaction(sessionStore, chunkStore, sessionId, solves, { onProgress = null } = {}) {
-    const sortedSolves = _sanitizeChunkSolves(solves, sessionId).sort(_compareSolvesByTimestamp);
-    const oldChunks = await _getChunksFromStore(chunkStore, sessionId);
-    const nextChunks = _buildSessionChunks(sessionId, sortedSolves, { sort: false });
-    const nextChunkIds = new Set(nextChunks.map((chunk) => chunk.id));
-    const staleChunks = oldChunks.filter((chunk) => !nextChunkIds.has(chunk?.id));
-    const session = await _requestToPromise(sessionStore.get(sessionId));
-    const totalWork = nextChunks.length + staleChunks.length + (session ? 1 : 0);
+function _isSortedByTimestamp(solves) {
+    let prevTs = -Infinity;
+    let prevId = '';
+    for (let i = 0; i < solves.length; i += 1) {
+        const solve = solves[i];
+        const ts = _normalizeSolveTimestamp(solve);
+        const id = typeof solve?.id === 'string' ? solve.id : '';
+        if (ts < prevTs || (ts === prevTs && id < prevId)) {
+            return false;
+        }
+        prevTs = ts;
+        prevId = id;
+    }
+    return true;
+}
+
+function _mergeSortedSolvesWithDiff(existing, incoming) {
+    const leftLen = existing.length;
+    const rightLen = incoming.length;
+    if (leftLen === 0) {
+        return { merged: incoming, firstChangedIndex: 0 };
+    }
+    if (rightLen === 0) {
+        return { merged: existing, firstChangedIndex: leftLen };
+    }
+
+    // Fast append path: all incoming solves are >= last existing solve
+    const lastExisting = existing[leftLen - 1];
+    const firstIncoming = incoming[0];
+    if (_compareSolvesByTimestamp(lastExisting, firstIncoming) <= 0) {
+        const merged = new Array(leftLen + rightLen);
+        for (let i = 0; i < leftLen; i += 1) merged[i] = existing[i];
+        for (let j = 0; j < rightLen; j += 1) merged[leftLen + j] = incoming[j];
+        return { merged, firstChangedIndex: leftLen };
+    }
+
+    const merged = new Array(leftLen + rightLen);
+    let li = 0;
+    let ri = 0;
+    let wi = 0;
+    let firstChangedIndex = -1;
+
+    while (li < leftLen && ri < rightLen) {
+        if (_compareSolvesByTimestamp(existing[li], incoming[ri]) <= 0) {
+            merged[wi++] = existing[li++];
+        } else {
+            if (firstChangedIndex === -1) firstChangedIndex = wi;
+            merged[wi++] = incoming[ri++];
+        }
+    }
+    while (li < leftLen) merged[wi++] = existing[li++];
+    while (ri < rightLen) {
+        if (firstChangedIndex === -1) firstChangedIndex = wi;
+        merged[wi++] = incoming[ri++];
+    }
+
+    return {
+        merged,
+        firstChangedIndex: firstChangedIndex === -1 ? leftLen : firstChangedIndex,
+    };
+}
+
+function _writeSessionChunksFromIndexInTransaction(
+    sessionStore,
+    chunkStore,
+    sessionId,
+    solves,
+    { startIndex = 0, sorted = false, onProgress = null } = {},
+) {
+    const normalizedSolves = Array.isArray(solves) ? solves : [];
+    const orderedSolves = (sorted || _isSortedByTimestamp(normalizedSolves))
+        ? normalizedSolves
+        : normalizedSolves.slice().sort(_compareSolvesByTimestamp);
+    const totalSolves = orderedSolves.length;
+    const nextChunkCount = Math.ceil(totalSolves / SOLVE_CHUNK_SIZE);
+    const startChunkIndex = totalSolves === 0
+        ? 0
+        : Math.max(0, Math.min(nextChunkCount, Math.floor(Math.max(0, startIndex) / SOLVE_CHUNK_SIZE)));
+    const chunksToWrite = Math.max(0, nextChunkCount - startChunkIndex);
+    const totalWork = chunksToWrite + 2; // chunk puts + 1 tail range delete + 1 session metadata put
     let completedWork = 0;
 
-    const trackWriteProgress = (request) => {
+    const track = (request) => {
         if (!request || typeof onProgress !== 'function') return;
         request.onsuccess = () => {
             completedWork += 1;
@@ -931,23 +1130,180 @@ async function _replaceSessionChunksInTransaction(sessionStore, chunkStore, sess
         };
     };
 
-    nextChunks.forEach((chunk) => {
-        trackWriteProgress(chunkStore.put(chunk));
-    });
-    staleChunks.forEach((chunk) => {
-        trackWriteProgress(chunkStore.delete(chunk.id));
-    });
-
-    if (session) {
-        trackWriteProgress(sessionStore.put(_normalizeSessionForStorage(session, sortedSolves.length)));
+    if (totalSolves === 0) {
+        track(chunkStore.delete(_chunkRange(sessionId)));
+    } else {
+        for (let chunkIndex = startChunkIndex; chunkIndex < nextChunkCount; chunkIndex += 1) {
+            const sliceStart = chunkIndex * SOLVE_CHUNK_SIZE;
+            const sliceEnd = Math.min(totalSolves, sliceStart + SOLVE_CHUNK_SIZE);
+            const chunkSolves = orderedSolves.slice(sliceStart, sliceEnd);
+            for (let i = 0; i < chunkSolves.length; i += 1) {
+                if (chunkSolves[i] && chunkSolves[i].sessionId !== sessionId) {
+                    chunkSolves[i] = { ...chunkSolves[i], sessionId };
+                }
+            }
+            track(chunkStore.put({
+                id: _chunkId(sessionId, chunkIndex),
+                sessionId,
+                chunkIndex,
+                solves: chunkSolves,
+            }));
+        }
+        // Delete any stale chunks beyond the new chunk count in one O(log N) range delete
+        track(chunkStore.delete(_chunkTailRange(sessionId, nextChunkCount)));
     }
 
-    if (totalWork === 0) {
-        _emitProgress(onProgress, {
-            completedWork: 0,
-            totalWork: 0,
-        });
+    return _requestToPromise(sessionStore.get(sessionId)).then((session) => {
+        if (session) {
+            track(sessionStore.put(_normalizeSessionForStorage(session, totalSolves)));
+        } else {
+            completedWork += 1;
+            _emitProgress(onProgress, { completedWork, totalWork });
+        }
+    });
+}
+
+/**
+ * Commit one or more session solve-list changes in a single IndexedDB transaction,
+ * rewriting ONLY chunks at or after each session's first changed solve index.
+ *
+ * Each entry in `operations`:
+ * - `{ kind: 'replace', sessionId, solves, startIndex?, sorted? }`
+ * - `{ kind: 'mergeIntoUnloaded', sessionId, incomingSolves }`
+ */
+export async function commitBulkSessionChanges(operations, { onProgress = null } = {}) {
+    const validOps = (Array.isArray(operations) ? operations : []).filter((op) => op?.sessionId);
+    if (validOps.length === 0) return;
+
+    const db = await openDB();
+    const tx = db.transaction(['sessions', 'solveChunks'], 'readwrite');
+    const sessionStore = tx.objectStore('sessions');
+    const chunkStore = tx.objectStore('solveChunks');
+    const totalOps = validOps.length;
+    let completedOps = 0;
+
+    _emitProgress(onProgress, { completed: 0, total: 100 });
+
+    for (const op of validOps) {
+        const reportOpProgress = ({ completedWork, totalWork }) => {
+            const ratio = totalWork > 0 ? completedWork / totalWork : 1;
+            const overall = Math.min(100, Math.round(((completedOps + ratio) / totalOps) * 100));
+            _emitProgress(onProgress, { completed: overall, total: 100 });
+        };
+
+        if (op.kind === 'replace') {
+            await _writeSessionChunksFromIndexInTransaction(
+                sessionStore,
+                chunkStore,
+                op.sessionId,
+                op.solves,
+                {
+                    startIndex: op.startIndex ?? 0,
+                    sorted: Boolean(op.sorted),
+                    onProgress: reportOpProgress,
+                },
+            );
+        } else if (op.kind === 'mergeIntoUnloaded') {
+            const incomingRaw = Array.isArray(op.incomingSolves) ? op.incomingSolves : [];
+            const incoming = _isSortedByTimestamp(incomingRaw)
+                ? incomingRaw
+                : incomingRaw.slice().sort(_compareSolvesByTimestamp);
+
+            if (incoming.length > 0) {
+                // Peek only the last chunk first to see if we can pure-append without reading earlier chunks
+                const existingSession = await _requestToPromise(sessionStore.get(op.sessionId));
+                const existingCount = Number.isFinite(existingSession?.solveCount)
+                    ? Math.max(0, Math.floor(existingSession.solveCount))
+                    : -1;
+                let fastAppended = false;
+
+                if (existingCount === 0) {
+                    await _writeSessionChunksFromIndexInTransaction(
+                        sessionStore,
+                        chunkStore,
+                        op.sessionId,
+                        incoming,
+                        { startIndex: 0, sorted: true, onProgress: reportOpProgress },
+                    );
+                    fastAppended = true;
+                } else if (existingCount > 0) {
+                    const lastChunkIndex = Math.floor((existingCount - 1) / SOLVE_CHUNK_SIZE);
+                    const lastChunk = await _requestToPromise(chunkStore.get(_chunkId(op.sessionId, lastChunkIndex)));
+                    const expectedLastChunkLen = ((existingCount - 1) % SOLVE_CHUNK_SIZE) + 1;
+                    if (
+                        lastChunk
+                        && Array.isArray(lastChunk.solves)
+                        && lastChunk.solves.length === expectedLastChunkLen
+                    ) {
+                        const lastSolve = lastChunk.solves[lastChunk.solves.length - 1];
+                        if (_compareSolvesByTimestamp(lastSolve, incoming[0]) <= 0) {
+                            // Pure tail append: rewrite ONLY from lastChunkIndex onward, zero earlier reads!
+                            const tailSolves = lastChunk.solves.concat(incoming);
+                            const newTotalCount = existingCount + incoming.length;
+                            const totalTailChunks = Math.ceil(tailSolves.length / SOLVE_CHUNK_SIZE);
+                            let tailDone = 0;
+                            const totalTailWork = totalTailChunks + 1;
+                            const trackTail = (req) => {
+                                if (!req) return;
+                                req.onsuccess = () => {
+                                    tailDone += 1;
+                                    reportOpProgress({ completedWork: tailDone, totalWork: totalTailWork });
+                                };
+                            };
+                            for (let offset = 0; offset < totalTailChunks; offset += 1) {
+                                const chunkIdx = lastChunkIndex + offset;
+                                const sliceStart = offset * SOLVE_CHUNK_SIZE;
+                                const chunkSolves = tailSolves.slice(sliceStart, sliceStart + SOLVE_CHUNK_SIZE);
+                                for (let i = 0; i < chunkSolves.length; i += 1) {
+                                    if (chunkSolves[i] && chunkSolves[i].sessionId !== op.sessionId) {
+                                        chunkSolves[i] = { ...chunkSolves[i], sessionId: op.sessionId };
+                                    }
+                                }
+                                trackTail(chunkStore.put({
+                                    id: _chunkId(op.sessionId, chunkIdx),
+                                    sessionId: op.sessionId,
+                                    chunkIndex: chunkIdx,
+                                    solves: chunkSolves,
+                                }));
+                            }
+                            if (existingSession) {
+                                trackTail(sessionStore.put(_normalizeSessionForStorage(existingSession, newTotalCount)));
+                            }
+                            fastAppended = true;
+                        }
+                    }
+                }
+
+                if (!fastAppended) {
+                    const existingChunks = await _getChunksFromStore(chunkStore, op.sessionId);
+                    const existingSolves = _flattenSessionChunkSolves(existingChunks, op.sessionId, { sort: true, clone: false });
+                    const { merged, firstChangedIndex } = _mergeSortedSolvesWithDiff(existingSolves, incoming);
+                    await _writeSessionChunksFromIndexInTransaction(
+                        sessionStore,
+                        chunkStore,
+                        op.sessionId,
+                        merged,
+                        { startIndex: firstChangedIndex, sorted: true, onProgress: reportOpProgress },
+                    );
+                }
+            }
+        }
+
+        completedOps += 1;
     }
+
+    _emitProgress(onProgress, { completed: 100, total: 100 });
+    return _txComplete(tx);
+}
+
+// ──── Helpers ────
+
+async function _replaceSessionChunksInTransaction(sessionStore, chunkStore, sessionId, solves, { onProgress = null } = {}) {
+    await _writeSessionChunksFromIndexInTransaction(sessionStore, chunkStore, sessionId, solves, {
+        startIndex: 0,
+        sorted: false,
+        onProgress,
+    });
 }
 
 async function _countSolvesFromChunkStore(chunkStore, sessionId) {

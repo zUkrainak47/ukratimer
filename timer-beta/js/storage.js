@@ -1,18 +1,27 @@
-import * as db from './db.js?v=2026080901';
+import * as db from './db.js?v=2026120904';
+import {
+    STORAGE_PREFIX,
+    load,
+    save,
+    remove,
+    registerBeforeDataExportHook,
+    runBeforeDataExportHooks as _runBeforeDataExportHooks,
+} from './storage-kv.js?v=2026120904';
 import {
     SETTING_SCOPE_GLOBAL,
     SETTING_SCOPE_SESSION,
     SUMMARY_STATS_SCOPE_SETTING_KEYS,
     normalizeSettingScopes,
-} from './setting-scopes.js?v=2026080901';
+} from './setting-scopes.js?v=2026120904';
 import {
     buildCsTimerTrainerCaseMetadata,
     buildCsTimerTrainerSelections,
     normalizeCsTimerTrainerSelections,
     resolveCsTimerTrainerCaseMetadata,
-} from './cstimer-trainer-metadata.mjs?v=2026080901';
+} from './cstimer-trainer-metadata.mjs?v=2026120904';
 
-const STORAGE_PREFIX = 'cubetimer_';
+export { load, save, remove, registerBeforeDataExportHook };
+
 const STORAGE_VERSION = 1;
 export const IMPORT_MODE_REWRITE = 'rewrite';
 export const IMPORT_MODE_MERGE = 'merge';
@@ -38,7 +47,6 @@ const MERGE_PERSISTENT_BACKUP_KEYS = new Set([
 const IMPORT_PROGRESS_YIELD_INTERVAL = 10000;
 const LOCAL_ONLY_SETTING_KEYS = new Set(['zenMode']);
 const LOCAL_ONLY_SESSION_SETTING_KEYS = new Set(['zenMode']);
-const beforeDataExportHooks = new Set();
 const AUTO_EXPORT_EVERY_100_SOLVES_NEVER = 'n';
 const AUTO_EXPORT_EVERY_100_SOLVES_REMIND = 'a';
 const AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE = 'ggl';
@@ -60,64 +68,6 @@ const INSPECTION_TIME_VALUES = new Set([
     INSPECTION_TIME_COUNT_UP,
     INSPECTION_TIME_COUNT_DOWN,
 ]);
-
-export function registerBeforeDataExportHook(callback) {
-    if (typeof callback !== 'function') {
-        return () => { };
-    }
-
-    beforeDataExportHooks.add(callback);
-    return () => {
-        beforeDataExportHooks.delete(callback);
-    };
-}
-
-async function _runBeforeDataExportHooks() {
-    if (beforeDataExportHooks.size === 0) return;
-
-    await Promise.all(
-        Array.from(beforeDataExportHooks, (callback) => callback()),
-    );
-}
-
-/**
- * Load data from localStorage.
- * @param {string} key
- * @param {*} defaultValue
- * @returns {*}
- */
-export function load(key, defaultValue = null) {
-    try {
-        const raw = localStorage.getItem(STORAGE_PREFIX + key);
-        if (raw === null) return defaultValue;
-        const parsed = JSON.parse(raw);
-        return parsed;
-    } catch (e) {
-        console.warn(`Failed to load "${key}" from storage:`, e);
-        return defaultValue;
-    }
-}
-
-/**
- * Save data to localStorage.
- * @param {string} key
- * @param {*} data
- */
-export function save(key, data) {
-    try {
-        localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(data));
-    } catch (e) {
-        console.warn(`Failed to save "${key}" to storage:`, e);
-    }
-}
-
-/**
- * Remove a key from localStorage.
- * @param {string} key
- */
-export function remove(key) {
-    localStorage.removeItem(STORAGE_PREFIX + key);
-}
 
 function hasStoredKey(key) {
     return localStorage.getItem(STORAGE_PREFIX + key) !== null;

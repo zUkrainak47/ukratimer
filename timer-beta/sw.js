@@ -1,110 +1,68 @@
-const APP_CACHE_NAME = 'ukratimer-app-v2026080901';
-const RUNTIME_CACHE_NAME = 'ukratimer-runtime-v2026080901';
+const APP_CACHE_NAME = 'ukratimer-app-v2026120904';
+const RUNTIME_CACHE_NAME = 'ukratimer-runtime-v2026120904';
 const USER_ASSET_CACHE_NAME = 'ukratimer-user-assets-v1';
 const LOCAL_BACKGROUND_UPLOAD_PATH_PREFIX = './cached-assets/theme-background-upload-';
-
-const CUBING_SCRAMBLE_MODULE_URL = 'https://cdn.cubing.net/v0/js/cubing/scramble';
-const SCRAMBOW_SCRIPT_URL = 'https://unpkg.com/scrambow@1.8.1/dist/scrambow.js';
 
 const LOCAL_PRECACHE_PATHS = [
     './',
     './index.html',
-    './manifest.webmanifest?v=2026080901',
-    './css/fonts.css?v=2026080901',
-    './css/variables.css?v=2026080901',
-    './css/base.css?v=2026080901',
-    './css/layout.css?v=2026080901',
-    './css/scramble.css?v=2026080901',
-    './css/timer.css?v=2026080901',
-    './css/stats.css?v=2026080901',
-    './css/cube.css?v=2026080901',
-    './css/graph.css?v=2026080901',
-    './css/modal.css?v=2026080901',
-    './css/battle.css?v=2026080901',
-    './css/settings.css?v=2026080901',
-    './js/app.js?v=2026080901',
-    './js/timer.js?v=2026080901',
-    './js/scramble.js?v=2026080901',
-    './js/pll-cases.js?v=2026080901',
-    './js/oll-cases.js?v=2026080901',
-    './js/subset-scramblers.js?v=2026080901',
-    './js/session.js?v=2026080901',
-    './js/setting-scopes.js?v=2026080901',
-    './js/settings.js?v=2026080901',
-    './js/stats.js?v=2026080901',
-    './js/modal.js?v=2026080901',
-    './js/time-entry.js?v=2026080901',
-    './js/crypto-aes128.js?v=2026080901',
-    './js/hardware-stackmat.js?v=2026080901',
-    './js/hardware-bluetooth-timer.js?v=2026080901',
-    './js/cube-display.js?v=2026080901',
-    './js/graph.js?v=2026080901',
-    './js/utils.js?v=2026080901',
-    './js/storage.js?v=2026080901',
-    './js/cstimer-trainer-metadata.mjs?v=2026080901',
-    './js/db.js?v=2026080901',
-    './js/distribution.js?v=2026080901',
-    './js/daily-streak-modal.js?v=2026080901',
-    './js/battle.js?v=2026080901',
-    './js/streaks.js?v=2026080901',
-    './js/google-drive-sync.js?v=2026080901',
-    './js/changelog.js?v=2026080901',
-    './resources/comment.svg',
-    './resources/comment-off.svg',
-    './resources/calendar-date.svg',
-    './resources/calendar-date-off.svg',
-    './resources/clock.svg',
-    './resources/legend.svg',
-    './resources/hashtag.svg',
-    './resources/hashtag-full.svg',
-    './resources/settings.svg',
-    './resources/distribution.svg',
-    './resources/distribution-cumulative.svg',
-    './resources/distribution-normal.svg',
-    './resources/fullscreen.svg',
-    './resources/restore.svg',
-    './resources/circle.svg',
-    './resources/compress.svg',
-    './resources/expand.svg',
-    './resources/trending-down.svg',
-    './resources/trash.svg',
-    './resources/search.svg',
-    './resources/camera-video.svg',
-    './resources/camera-video-off.svg',
+    './manifest.webmanifest?v=2026120904',
+    './css/fonts.css?v=2026120904',
+    './css/variables.css?v=2026120904',
+    './css/base.css?v=2026120904',
+    './css/layout.css?v=2026120904',
+    './css/scramble.css?v=2026120904',
+    './css/timer.css?v=2026120904',
+    './css/stats.css?v=2026120904',
+    './css/cube.css?v=2026120904',
+    './css/graph.css?v=2026120904',
+    './css/modal.css?v=2026120904',
+    './css/battle.css?v=2026120904',
+    './css/settings.css?v=2026120904',
+    './js/app.js?v=2026120904',
+    './js/timer.js?v=2026120904',
+    './js/scramble.js?v=2026120904',
+    './js/scramblers/scramble-worker.js?v=2026120904',
+    './js/scramblers/cstimer-core.js?v=2026120904',
+    './js/scramblers/cstimer-333.js?v=2026120904',
+    './js/scramblers/cstimer-222.js?v=2026120904',
+    './js/scramblers/cstimer-444.js?v=2026120904',
+    './js/scramblers/cstimer-bigcubes.js?v=2026120904',
+    './js/scramblers/cstimer-pyram.js?v=2026120904',
+    './js/scramblers/cstimer-skewb.js?v=2026120904',
+    './js/scramblers/cstimer-sq1.js?v=2026120904',
+    './js/scramblers/cstimer-util.js?v=2026120904',
+    './js/scramblers/cstimer-fto.js?v=2026120904',
+    './js/pll-cases.js?v=2026120904',
+    './js/oll-cases.js?v=2026120904',
+    './js/trainer-case-ids.js?v=2026120904',
+    './js/subset-scramblers.js?v=2026120904',
+    './js/session.js?v=2026120904',
+    './js/setting-scopes.js?v=2026120904',
+    './js/settings.js?v=2026120904',
+    './js/stats.js?v=2026120904',
+    './js/modal.js?v=2026120904',
+    './js/time-entry.js?v=2026120904',
+    './js/crypto-aes128.js?v=2026120904',
+    './js/hardware-stackmat.js?v=2026120904',
+    './js/hardware-bluetooth-timer.js?v=2026120904',
+    './js/cube-display.js?v=2026120904',
+    './js/graph.js?v=2026120904',
+    './js/utils.js?v=2026120904',
+    './js/storage-kv.js?v=2026120904',
+    './js/storage.js?v=2026120904',
+    './js/cstimer-trainer-metadata.mjs?v=2026120904',
+    './js/db.js?v=2026120904',
+    './js/distribution.js?v=2026120904',
+    './js/daily-streak-modal.js?v=2026120904',
+    './js/battle.js?v=2026120904',
+    './js/streaks.js?v=2026120904',
+    './js/google-drive-sync.js?v=2026120904',
+    './js/changelog.js?v=2026120904',
     './resources/pwa-icon.svg',
-    './resources/pwa-icon-192.png',
-    './resources/pwa-icon-512.png',
-    './resources/pwa-icon-180.png',
-    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhEq3-cXbKDO1w.woff2',
-    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhFq3-cXbKDO1w.woff2',
-    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhGq3-cXbKDO1w.woff2',
-    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhIq3-cXbKDO1w.woff2',
-    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhLq3-cXbKD.woff2',
-    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhPq3-cXbKDO1w.woff2',
-    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa0ZL7W0Q5n-wU.woff2',
     './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2',
-    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1pL7W0Q5n-wU.woff2',
-    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa25L7W0Q5n-wU.woff2',
-    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa2JL7W0Q5n-wU.woff2',
-    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa2ZL7W0Q5n-wU.woff2',
-    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa2pL7W0Q5n-wU.woff2',
-    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPx3cwgknk-6nFg.woff2',
-    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPx7cwgknk-6nFg.woff2',
     './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2',
-    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxPcwgknk-6nFg.woff2',
-    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxTcwgknk-6nFg.woff2',
-    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPx_cwgknk-6nFg.woff2',
 ];
-
-const EXTERNAL_PRECACHE_REQUESTS = [
-    new Request(CUBING_SCRAMBLE_MODULE_URL, { mode: 'cors' }),
-    new Request(SCRAMBOW_SCRIPT_URL, { mode: 'no-cors' }),
-];
-
-const EXTERNAL_RUNTIME_HOSTS = new Set([
-    'cdn.cubing.net',
-    'unpkg.com',
-]);
 
 function resolveLocalUrl(path) {
     return new URL(path, self.location).toString();
@@ -116,17 +74,6 @@ function isCacheableResponse(response) {
 
 async function addLocalAssetsToCache(cache) {
     await cache.addAll(LOCAL_PRECACHE_PATHS);
-}
-
-async function addExternalAssetsToCache(cache) {
-    await Promise.allSettled(
-        EXTERNAL_PRECACHE_REQUESTS.map(async (request) => {
-            const response = await fetch(request);
-            if (isCacheableResponse(response)) {
-                await cache.put(request, response.clone());
-            }
-        }),
-    );
 }
 
 async function networkFirstNavigation(request) {
@@ -196,7 +143,6 @@ self.addEventListener('install', (event) => {
     event.waitUntil((async () => {
         const cache = await caches.open(APP_CACHE_NAME);
         await addLocalAssetsToCache(cache);
-        await addExternalAssetsToCache(cache);
         await self.skipWaiting();
     })());
 });
@@ -242,10 +188,5 @@ self.addEventListener('fetch', (event) => {
 
     if (request.destination === 'image') {
         event.respondWith(staleWhileRevalidate(request, USER_ASSET_CACHE_NAME));
-        return;
-    }
-
-    if (EXTERNAL_RUNTIME_HOSTS.has(url.hostname)) {
-        event.respondWith(staleWhileRevalidate(request, RUNTIME_CACHE_NAME));
     }
 });
