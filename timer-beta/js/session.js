@@ -928,7 +928,7 @@ class SessionManager extends EventEmitter {
                             incomingSolves: [movedSolveCopy],
                         },
                 ];
-                const result = await db.commitBulkSessionChanges(dbOps);
+                const result = await db.commitBulkSessionChanges(dbOps, { requireAllSessions: true });
                 if (Number.isFinite(result?.revisions?.[sourceSession.id])) {
                     sourceSession.storageRevision = result.revisions[sourceSession.id];
                 }
@@ -1231,6 +1231,7 @@ class SessionManager extends EventEmitter {
                 ];
 
                 const result = await db.commitBulkSessionChanges(dbOps, {
+                    requireAllSessions: true,
                     onProgress: ({ completed, total }) => {
                         const ratio = total > 0 ? completed / total : 1;
                         reportProgress({

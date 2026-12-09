@@ -1453,8 +1453,9 @@ async function _mergeSolvesIntoSessionInTransaction(
  * Each entry in `operations`:
  * - `{ kind: 'replace', sessionId, solves, startIndex?, sorted?, allowPrefixReuse?, expectedStorageRevision?, expectedPreviousCount?, fallbackDeletedIds?, fallbackIncomingSolves? }`
  * - `{ kind: 'mergeIntoUnloaded', sessionId, incomingSolves }`
+ * With `requireAllSessions`, reject before writing if any session was deleted.
  */
-export async function commitBulkSessionChanges(operations, { onProgress = null } = {}) {
+export async function commitBulkSessionChanges(operations, { onProgress = null, requireAllSessions = false } = {}) {
     const validOps = (Array.isArray(operations) ? operations : []).filter((op) => op?.sessionId);
     if (validOps.length === 0) return { revisions: {}, fallbackUsed: {} };
 
@@ -1466,6 +1467,17 @@ export async function commitBulkSessionChanges(operations, { onProgress = null }
     let completedOps = 0;
     const revisions = {};
     const fallbackUsed = {};
+
+    if (requireAllSessions) {
+        // Check both sides of a move under the same transaction lock before
+        // removing any source solves. Other tabs cannot delete a session midway.
+        const sessionIds = [...new Set(validOps.map((op) => op.sessionId))];
+        const sessions = await Promise.all(sessionIds.map((id) => _requestToPromise(sessionStore.get(id))));
+        if (sessions.some((session) => !session)) {
+            await _txComplete(tx);
+            throw new Error('A session was deleted. Reload the page before moving solves.');
+        }
+    }
 
     _emitProgress(onProgress, { completed: 0, total: 100 });
 

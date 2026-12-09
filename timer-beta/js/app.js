@@ -15207,24 +15207,26 @@ async function deleteSelectedSolves() {
     if (bulkActionProgressState.active) return true;
 
     if (!(await customConfirm(`Delete ${selectedSolveIds.size} selected solves?`))) return true;
+    if (bulkActionProgressState.active || selectedSolveIds.size === 0) return true;
 
     const solveIds = Array.from(selectedSolveIds);
     let progressShown = false;
-    let latestSnapshot = null;
+    let latestSnapshot = {
+        visible: true,
+        active: true,
+        status: 'running',
+        action: 'delete',
+        phase: 'writing',
+        percent: 10,
+        selectedCount: solveIds.length,
+        completed: 0,
+        total: solveIds.length,
+        targetSessionName: '',
+    };
+    setBulkActionProgressState({ ...latestSnapshot, visible: false });
     const showProgressTimer = window.setTimeout(() => {
         progressShown = true;
-        setBulkActionProgressState(latestSnapshot || {
-            visible: true,
-            active: true,
-            status: 'running',
-            action: 'delete',
-            phase: 'writing',
-            percent: 10,
-            selectedCount: solveIds.length,
-            completed: 0,
-            total: solveIds.length,
-            targetSessionName: '',
-        });
+        setBulkActionProgressState(latestSnapshot);
     }, 140);
     window._isBulkAction = true;
 
@@ -15250,20 +15252,18 @@ async function deleteSelectedSolves() {
         });
 
         window.clearTimeout(showProgressTimer);
-        if (progressShown) {
-            setBulkActionProgressState({
-                visible: true,
-                active: false,
-                status: 'complete',
-                action: 'delete',
-                phase: 'complete',
-                percent: 100,
-                selectedCount: deletedCount,
-                completed: deletedCount,
-                total: deletedCount,
-                targetSessionName: '',
-            });
-        }
+        setBulkActionProgressState({
+            visible: progressShown,
+            active: false,
+            status: 'complete',
+            action: 'delete',
+            phase: 'complete',
+            percent: 100,
+            selectedCount: deletedCount,
+            completed: deletedCount,
+            total: deletedCount,
+            targetSessionName: '',
+        });
     } catch (error) {
         window.clearTimeout(showProgressTimer);
         setBulkActionProgressState({
@@ -15393,21 +15393,22 @@ function initSearchMenu() {
             const solveIds = Array.from(selectedSolveIds);
             const targetSessionName = sessionManager.getSessions().find((session) => session.id === targetSessionId)?.name || '';
             let progressShown = false;
-            let latestSnapshot = null;
+            let latestSnapshot = {
+                visible: true,
+                active: true,
+                status: 'running',
+                action: 'move',
+                phase: 'writing',
+                percent: 10,
+                selectedCount: solveIds.length,
+                completed: 0,
+                total: solveIds.length,
+                targetSessionName,
+            };
+            setBulkActionProgressState({ ...latestSnapshot, visible: false });
             const showProgressTimer = window.setTimeout(() => {
                 progressShown = true;
-                setBulkActionProgressState(latestSnapshot || {
-                    visible: true,
-                    active: true,
-                    status: 'running',
-                    action: 'move',
-                    phase: 'writing',
-                    percent: 10,
-                    selectedCount: solveIds.length,
-                    completed: 0,
-                    total: solveIds.length,
-                    targetSessionName,
-                });
+                setBulkActionProgressState(latestSnapshot);
             }, 140);
             window._isBulkAction = true;
 
@@ -15433,20 +15434,18 @@ function initSearchMenu() {
                 });
 
                 window.clearTimeout(showProgressTimer);
-                if (progressShown) {
-                    setBulkActionProgressState({
-                        visible: true,
-                        active: false,
-                        status: 'complete',
-                        action: 'move',
-                        phase: 'complete',
-                        percent: 100,
-                        selectedCount: movedCount,
-                        completed: movedCount,
-                        total: movedCount,
-                        targetSessionName,
-                    });
-                }
+                setBulkActionProgressState({
+                    visible: progressShown,
+                    active: false,
+                    status: 'complete',
+                    action: 'move',
+                    phase: 'complete',
+                    percent: 100,
+                    selectedCount: movedCount,
+                    completed: movedCount,
+                    total: movedCount,
+                    targetSessionName,
+                });
             } catch (error) {
                 window.clearTimeout(showProgressTimer);
                 setBulkActionProgressState({

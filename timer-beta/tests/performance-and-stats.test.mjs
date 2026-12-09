@@ -1662,17 +1662,45 @@ test('commitBulkSessionChanges skips deleted sessions without orphaned solveChun
             'bulkMoveSolves into diverged loaded target must merge without dropping Tab 2 solves',
         );
 
-        // 4. bulkMoveSolves when target session was deleted in IDB by another tab must not write orphaned chunks
-        stores.sessions.delete('s2');
-        stores.solveChunks.delete('s2\u00000000000000');
+        // 4. Failed single/bulk moves preserve disk and memory for both target load states.
         const localMoveToDeleted = sm.addSolve(9150, "L U L'");
+        const secondMoveToDeleted = sm.addSolve(9250, "F U F'");
         await sm.waitForPendingSolvePersistence();
-        await sm.bulkMoveSolves([localMoveToDeleted.id], 's2');
-        assert.equal(
-            Array.from(stores.solveChunks.keys()).some((k) => k.startsWith('s2\u0000')),
-            false,
-            'moving into a session deleted in another tab must leave zero orphaned solveChunks',
-        );
+        const sourceSolvesBefore = structuredClone(sm.getAllSolves());
+        let failedMoveEvents = 0;
+        sm.on('solveMoved', () => { failedMoveEvents += 1; });
+
+        for (const targetId of ['s2', 's3']) {
+            const target = sm.getSessionById(targetId);
+            assert.equal(target.solvesLoaded, targetId === 's3');
+            const targetSolvesBefore = structuredClone(target.solves);
+            const targetCountBefore = target.solveCount;
+            stores.sessions.delete(targetId);
+            for (const key of stores.solveChunks.keys()) {
+                if (key.startsWith(`${targetId}\u0000`)) stores.solveChunks.delete(key);
+            }
+            const storedBefore = structuredClone(stores);
+
+            for (const move of [
+                () => sm.moveSolve(localMoveToDeleted.id, targetId),
+                () => sm.bulkMoveSolves([localMoveToDeleted.id, secondMoveToDeleted.id], targetId),
+            ]) {
+                await assert.rejects(move, /session was deleted/i);
+                await sm.waitForPendingSolvePersistence();
+                assert.deepEqual(stores, storedBefore, 'a rejected move must not write either session');
+                assert.deepEqual(sm.getAllSolves(), sourceSolvesBefore, 'source solves must be restored in memory');
+                assert.deepEqual(target.solves, targetSolvesBefore, 'target solves must be restored in memory');
+                assert.equal(target.solveCount, targetCountBefore);
+                assert.equal(target.solvesLoaded, targetId === 's3');
+            }
+        }
+        assert.equal(failedMoveEvents, 0, 'rejected moves must not report success');
+
+        // Restore s3 so the following successful session switch still checks its settings.
+        await dbMod.addSession({
+            id: 's3', name: 'S3', createdAt: 3, order: 2, scrambleType: '333',
+            settings: { multiPhaseCount: 4 }, solveCount: 0,
+        });
 
         // 5. Rapid setActiveSession switches (s1 -> s2_live -> s3) must not apply stale s2_live context
         stores.sessions.set('s2', {
