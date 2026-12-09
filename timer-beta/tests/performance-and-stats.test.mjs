@@ -203,8 +203,7 @@ test('toDayKey fast day-boundary cache matches Date formatting across midnight a
     }
 });
 
-test('scramble-worker generates clean valid scrambles for all 13 fast/medium worker puzzle types', async () => {
-    const posted = [];
+function createScrambleWorkerContext(posted) {
     const ctx = vm.createContext({
         console,
         URL,
@@ -244,9 +243,14 @@ test('scramble-worker generates clean valid scrambles for all 13 fast/medium wor
         },
     });
     ctx.self = ctx;
-
     const workerSrc = fs.readFileSync(path.join(scramblersDir, 'scramble-worker.js'), 'utf8');
     vm.runInContext(workerSrc, ctx, { filename: 'scramble-worker.js' });
+    return ctx;
+}
+
+test('scramble-worker generates clean valid scrambles for all 13 fast/medium worker puzzle types', async () => {
+    const posted = [];
+    const ctx = createScrambleWorkerContext(posted);
     ctx.onmessage({ data: { action: 'prewarm', type: '333' } });
 
     const types = ['333', '222', '555', '666', '777', 'pyram', 'minx', 'skewb', 'sq1', 'clock', 'cmll', 'zbll', 'lsll'];
@@ -285,6 +289,23 @@ test('scramble-worker generates clean valid scrambles for all 13 fast/medium wor
     assert.equal(posted.some((msg) => msg.id === 1000 && msg.ok === true), false);
     ctx.onmessage({ data: { id: 999, action: 'cancel' } });
     assert.equal(Object.keys(vm.runInContext('_cancelledBatchIds', ctx)).length, 0);
+});
+
+test('scramble-worker generates clean valid scrambles for heavy 444 and fto puzzle types', () => {
+    const posted = [];
+    const ctx = createScrambleWorkerContext(posted);
+
+    for (const [index, type] of ['fto', '444'].entries()) {
+        posted.length = 0;
+        ctx.onmessage({ data: { id: index + 1, action: 'generate', type } });
+        assert.equal(posted.length, 1, `expected 1 reply for ${type}`);
+        assert.equal(posted[0].ok, true, `worker failed for ${type}: ${posted[0].error}`);
+        const s = posted[0].scramble;
+        assert.equal(typeof s, 'string');
+        assert.ok(s.length > 4, `empty scramble for ${type}`);
+        assert.ok(!s.includes('`'), `backtick leaked in ${type}: ${s}`);
+        assert.ok(!s.includes('<span'), `HTML leaked in ${type}: ${s}`);
+    }
 });
 
 test('scramble.js isolates 444/fto onto a dedicated heavy worker and silently pre-caches 444', async () => {
@@ -647,7 +668,10 @@ test('DailyStreakStore preserves concurrent mutations during init() and avoids d
         removeItem: (k) => storedLs.delete(k),
     };
     globalThis.window = undefined;
-    globalThis.IDBKeyRange = { bound: (lower, upper) => ({ lower, upper }) };
+    globalThis.IDBKeyRange = {
+        bound: (lower, upper) => ({ lower, upper }),
+        only: (value) => ({ only: value }),
+    };
 
     const fakeDb = {
         objectStoreNames: { contains: (n) => n === 'solveChunks' || n === 'sessions' },
@@ -758,7 +782,10 @@ test('openDB deduplicates concurrent callers, waits for migration, and clears st
     };
     let openCalls = 0;
 
-    globalThis.IDBKeyRange = { bound: (lower, upper) => ({ lower, upper }) };
+    globalThis.IDBKeyRange = {
+        bound: (lower, upper) => ({ lower, upper }),
+        only: (value) => ({ only: value }),
+    };
     globalThis.localStorage = {
         getItem: (k) => (storedLs.has(k) ? storedLs.get(k) : null),
         setItem: (k, v) => storedLs.set(k, String(v)),
@@ -912,7 +939,10 @@ test('SessionManager detects multi-tab revision jump during addSolve/togglePenal
         solves: new Map(),
     };
 
-    globalThis.IDBKeyRange = { bound: (lower, upper) => ({ lower, upper }) };
+    globalThis.IDBKeyRange = {
+        bound: (lower, upper) => ({ lower, upper }),
+        only: (value) => ({ only: value }),
+    };
     globalThis.localStorage = {
         getItem: (k) => (storedLs.has(k) ? storedLs.get(k) : null),
         setItem: (k, v) => storedLs.set(k, String(v)),
@@ -1019,6 +1049,282 @@ test('SessionManager detects multi-tab revision jump during addSolve/togglePenal
 
         const finalSolves = await dbMod.getSolvesBySession('s1');
         assert.deepEqual(finalSolves.map((s) => s.id), ['c', added.id]);
+    } finally {
+        fakeDb.onversionchange?.();
+        globalThis.indexedDB = prevIndexedDB;
+        globalThis.IDBKeyRange = prevIDBKeyRange;
+        globalThis.localStorage = prevLocalStorage;
+        globalThis.document = prevDocument;
+    }
+});
+
+test('SessionManager.setActiveSession, ensureSessionSolvesLoaded, and deleteSession wait for paused solve persistence without stale solves or orphaned chunks', async () => {
+    const prevIndexedDB = globalThis.indexedDB;
+    const prevIDBKeyRange = globalThis.IDBKeyRange;
+    const prevLocalStorage = globalThis.localStorage;
+    const prevDocument = globalThis.document;
+
+    globalThis.document = {
+        body: {
+            classList: {
+                toggle() {},
+                add() {},
+                remove() {},
+            },
+        },
+        documentElement: {
+            style: {
+                setProperty() {},
+            },
+        },
+        querySelector() { return null; },
+    };
+
+    const storedLs = new Map([
+        ['cubetimer_db_v2_ready', '1'],
+        ['cubetimer_activeSessionId', JSON.stringify('s1')],
+    ]);
+    const stores = {
+        sessions: new Map([
+            ['s1', { id: 's1', name: 'S1', createdAt: 1, order: 0, scrambleType: '333', settings: {}, solveCount: 1, storageRevision: 1, chunksCanonical: true }],
+            ['s2', { id: 's2', name: 'S2', createdAt: 2, order: 1, scrambleType: '333', settings: {}, solveCount: 1, storageRevision: 1, chunksCanonical: true }],
+            ['s3', { id: 's3', name: 'S3', createdAt: 3, order: 2, scrambleType: '333', settings: {}, solveCount: 1, storageRevision: 1, chunksCanonical: true }],
+        ]),
+        solveChunks: new Map([
+            ['s1\u00000000000000', {
+                id: 's1\u00000000000000',
+                sessionId: 's1',
+                chunkIndex: 0,
+                solves: [{ id: 'a', sessionId: 's1', time: 10000, penalty: null, timestamp: 1000 }],
+            }],
+            ['s2\u00000000000000', {
+                id: 's2\u00000000000000',
+                sessionId: 's2',
+                chunkIndex: 0,
+                solves: [{ id: 'b', sessionId: 's2', time: 11000, penalty: null, timestamp: 2000 }],
+            }],
+            ['s3\u00000000000000', {
+                id: 's3\u00000000000000',
+                sessionId: 's3',
+                chunkIndex: 0,
+                solves: [{ id: 'c', sessionId: 's3', time: 12000, penalty: null, timestamp: 3000 }],
+            }],
+        ]),
+        solves: new Map(),
+    };
+
+    globalThis.IDBKeyRange = {
+        bound: (lower, upper) => ({ lower, upper }),
+        only: (value) => ({ only: value }),
+    };
+    globalThis.localStorage = {
+        getItem: (k) => (storedLs.has(k) ? storedLs.get(k) : null),
+        setItem: (k, v) => storedLs.set(k, String(v)),
+        removeItem: (k) => storedLs.delete(k),
+    };
+
+    function makeReq(result, gatePromise = null) {
+        const req = { result, onsuccess: null, onerror: null };
+        const fire = () => queueMicrotask(() => req.onsuccess?.({ target: req }));
+        if (gatePromise) {
+            gatePromise.then(fire);
+        } else {
+            fire();
+        }
+        return req;
+    }
+
+    function makeStore(name, gatePromise = null) {
+        const map = stores[name];
+        return {
+            get: (k) => makeReq(map.has(k) ? structuredClone(map.get(k)) : undefined, gatePromise),
+            getAll: (range) => {
+                const vals = [];
+                for (const [k, v] of map.entries()) {
+                    if (!range || (k >= range.lower && k <= range.upper)) vals.push(structuredClone(v));
+                }
+                return makeReq(vals, gatePromise);
+            },
+            put: (v) => { map.set(v.id, structuredClone(v)); return makeReq(v.id, gatePromise); },
+            delete: (keyOrRange) => {
+                if (keyOrRange && typeof keyOrRange === 'object' && 'lower' in keyOrRange) {
+                    for (const k of Array.from(map.keys())) {
+                        if (k >= keyOrRange.lower && k <= keyOrRange.upper) map.delete(k);
+                    }
+                } else {
+                    map.delete(keyOrRange);
+                }
+                return makeReq(undefined, gatePromise);
+            },
+            count: () => makeReq(map.size, gatePromise),
+            index: () => ({
+                openCursor: () => makeReq(null, gatePromise),
+            }),
+            openCursor: (range) => {
+                const entries = Array.from(map.entries())
+                    .filter(([k]) => !range || (k >= range.lower && k <= range.upper))
+                    .map(([k, v]) => ({ key: k, value: structuredClone(v) }));
+                let idx = 0;
+                const req = { result: null, onsuccess: null, onerror: null };
+                const advance = () => {
+                    queueMicrotask(() => {
+                        if (idx >= entries.length) {
+                            req.result = null;
+                            req.onsuccess?.({ target: req });
+                            return;
+                        }
+                        const current = entries[idx];
+                        idx += 1;
+                        req.result = {
+                            key: current.key,
+                            value: current.value,
+                            delete: () => { map.delete(current.key); },
+                            continue: advance,
+                        };
+                        req.onsuccess?.({ target: req });
+                    });
+                };
+                advance();
+                return req;
+            },
+        };
+    }
+
+    let pauseNextWriteGate = null;
+    const armWritePause = () => {
+        let release;
+        const promise = new Promise((resolve) => {
+            release = resolve;
+        });
+        pauseNextWriteGate = { promise, release };
+        return () => {
+            if (pauseNextWriteGate?.release === release) {
+                pauseNextWriteGate = null;
+            }
+            release();
+        };
+    };
+
+    const fakeDb = {
+        objectStoreNames: { contains: (n) => n in stores },
+        transaction(names, mode = 'readonly') {
+            const storeList = Array.isArray(names) ? names : [names];
+            const shouldPause = mode === 'readwrite' && storeList.includes('solveChunks') && pauseNextWriteGate;
+            const gatePromise = shouldPause ? pauseNextWriteGate.promise : null;
+            if (shouldPause) pauseNextWriteGate = null;
+
+            const tx = {
+                objectStoreNames: { contains: (n) => storeList.includes(n) },
+                objectStore: (n) => makeStore(n, gatePromise),
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+            };
+            const finishTx = () => setTimeout(() => tx.oncomplete?.(), 0);
+            if (gatePromise) {
+                gatePromise.then(finishTx);
+            } else {
+                finishTx();
+            }
+            return tx;
+        },
+        close() {},
+    };
+
+    globalThis.indexedDB = {
+        open() {
+            const req = { result: fakeDb, onupgradeneeded: null, onblocked: null, onsuccess: null, onerror: null };
+            queueMicrotask(() => req.onsuccess?.({ target: req }));
+            return req;
+        },
+    };
+
+    try {
+        const sessionMod = await import(`../js/session.js?lifecycleRaceTest=${Date.now()}`);
+        const dbMod = await import('../js/db.js?v=2026120904');
+        const sm = sessionMod.sessionManager;
+        await sm.init();
+
+        // 1. addSolve + immediate switch away and back via setActiveSession()
+        const releaseAdd = armWritePause();
+        const added = sm.addSolve(9100, "R U R' U'");
+        assert.deepEqual(sm.getSessionById('s1').solves.map((s) => s.id), ['a', added.id]);
+
+        let switchSettled = false;
+        const switchBackPromise = (async () => {
+            await sm.setActiveSession('s2');
+            await sm.setActiveSession('s1');
+            switchSettled = true;
+        })();
+
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(switchSettled, false, 'setActiveSession must wait for paused addSolve persistence');
+        assert.deepEqual(sm.getSessionById('s1').solves.map((s) => s.id), ['a', added.id]);
+
+        releaseAdd();
+        await switchBackPromise;
+        assert.equal(switchSettled, true);
+        assert.deepEqual(sm.getActiveSession().solves.map((s) => s.id), ['a', added.id]);
+
+        // 2. deleteSolve + immediate ensureSessionSolvesLoaded() / setActiveSession()
+        const releaseDeleteSolve = armWritePause();
+        sm.deleteSolve(added.id);
+        const s1 = sm.getSessionById('s1');
+        s1.solvesLoaded = false;
+
+        let ensureSettled = false;
+        const ensurePromise = sm.ensureSessionSolvesLoaded('s1').then((sess) => {
+            ensureSettled = true;
+            return sess;
+        });
+
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(ensureSettled, false, 'ensureSessionSolvesLoaded must wait for paused deleteSolve persistence');
+
+        releaseDeleteSolve();
+        await ensurePromise;
+        assert.deepEqual(sm.getSessionById('s1').solves.map((s) => s.id), ['a']);
+
+        // 3. deleteSession() immediately after addSolve() leaves zero orphaned solveChunks
+        await sm.setActiveSession('s3');
+        const releaseAddBeforeDelete = armWritePause();
+        const trainerSolve = sm.addSolve(8500, "U R U' R'", false, null, {
+            trainerCase: { trainerId: 'oll', caseId: 'oll-1' },
+        });
+
+        let deleteSessionSettled = false;
+        const deleteSessionPromise = sm.deleteSession('s3').then(() => {
+            deleteSessionSettled = true;
+        });
+
+        await new Promise((r) => setTimeout(r, 20));
+        assert.equal(deleteSessionSettled, false, 'deleteSession must wait for paused addSolve persistence');
+
+        releaseAddBeforeDelete();
+        await deleteSessionPromise;
+
+        assert.equal(stores.sessions.has('s3'), false);
+        assert.deepEqual(await dbMod.getSolvesBySession('s3'), []);
+        const orphanedChunkKeys = Array.from(stores.solveChunks.keys()).filter((k) => k.startsWith('s3\u0000'));
+        assert.deepEqual(orphanedChunkKeys, [], 'deleted session must leave zero solveChunks');
+
+        const allData = await dbMod.getAllData();
+        assert.equal(allData.solves.some((s) => s.sessionId === 's3' || s.id === trainerSolve.id), false);
+        const dayEntries = await dbMod.getSolveDayEntries();
+        assert.equal(dayEntries.some((entry) => entry.id === trainerSolve.id), false);
+        const trainerSolves = await dbMod.getTrainerCaseSolves('oll');
+        assert.equal(trainerSolves.some((s) => s.id === trainerSolve.id), false);
+
+        // 4. Direct db.addSolve() on a missing/deleted session must not create orphaned solveChunks
+        const directRes = await dbMod.addSolve({
+            id: 'orphan_direct',
+            sessionId: 'deleted_session',
+            time: 5000,
+            penalty: null,
+            timestamp: 9999,
+        });
+        assert.equal(directRes.storageRevision, null);
+        assert.equal(Array.from(stores.solveChunks.keys()).some((k) => k.startsWith('deleted_session\u0000')), false);
     } finally {
         fakeDb.onversionchange?.();
         globalThis.indexedDB = prevIndexedDB;

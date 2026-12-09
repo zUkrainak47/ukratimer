@@ -401,16 +401,26 @@ class SessionManager extends EventEmitter {
     }
 
     async _loadSolvesFor(sessionId) {
-        const session = this._sessions.find(s => s.id === sessionId);
-        if (!session) return;
-        const {
-            solves,
-            storageChunksCanonical,
-            storageRevision,
-        } = await db.getSolvesBySessionWithMeta(sessionId);
-        session.storageRevision = storageRevision;
-        session.storageDiverged = false;
-        setSessionSolves(session, solves, true, { storageChunksCanonical });
+        if (!this._sessions.find(s => s.id === sessionId)) return;
+        while (true) {
+            await this.waitForPendingSolvePersistence();
+            const session = this._sessions.find(s => s.id === sessionId);
+            if (!session) return;
+            const generationBeforeRead = this._solveMutationGeneration;
+            const {
+                solves,
+                storageChunksCanonical,
+                storageRevision,
+            } = await db.getSolvesBySessionWithMeta(sessionId);
+            if (this._solveMutationGeneration !== generationBeforeRead) {
+                continue;
+            }
+            if (!this._sessions.includes(session)) return;
+            session.storageRevision = storageRevision;
+            session.storageDiverged = false;
+            setSessionSolves(session, solves, true, { storageChunksCanonical });
+            return;
+        }
     }
 
     _serializeSession(session) {
@@ -551,23 +561,25 @@ class SessionManager extends EventEmitter {
         const deletedIndex = this._sessions.findIndex(s => s.id === id);
         if (deletedIndex === -1) return;
 
+        await this.waitForPendingSolvePersistence();
         const deletedSession = this.getSessionById(id);
-        const deletedSolveIds = deletedSession?.solvesLoaded && Array.isArray(deletedSession.solves)
+        if (!deletedSession) return;
+
+        const deletedSolveIds = deletedSession.solvesLoaded && Array.isArray(deletedSession.solves)
             ? deletedSession.solves.map((solve) => solve?.id).filter(Boolean)
             : await db.getSolveIdsBySession(id);
 
-        const deletedSessionSnapshot = deletedSession
-            ? {
-                scrambleType: deletedSession.scrambleType,
-            }
-            : null;
+        if (!this._sessions.some(s => s.id === id)) return;
+
+        const deletedSessionSnapshot = {
+            scrambleType: deletedSession.scrambleType,
+        };
 
         if (deletedSolveIds.length > 0) {
             this._markSolveDataMutation();
         }
         this._sessions = this._sessions.filter(s => s.id !== id);
-        const deletePersistence = db.deleteSession(id);
-        this._trackSolvePersistence(deletePersistence, {
+        const deletePersistence = this._enqueueSolvePersistence(() => db.deleteSession(id), {
             warningMessage: 'Could not persist session solve deletion:',
         });
         await deletePersistence;

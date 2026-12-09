@@ -687,6 +687,10 @@ export async function addSolve(solve) {
     const sessionStore = tx.objectStore('sessions');
     const chunkStore = tx.objectStore('solveChunks');
     const session = await _requestToPromise(sessionStore.get(sessionId));
+    if (!session) {
+        await _txComplete(tx);
+        return { storageRevision: null, rebuilt: false };
+    }
     const hasStoredSolveCount = Number.isFinite(session?.solveCount);
     const currentCount = hasStoredSolveCount
         ? Math.max(0, Math.floor(session.solveCount))
