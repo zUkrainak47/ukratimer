@@ -550,6 +550,60 @@ function deriveSimpleThemeColors(seedColors) {
     };
 }
 
+function initSaveRecoveryNotice() {
+    const notice = document.createElement('div');
+    notice.className = 'save-recovery-notice';
+    notice.dataset.noTimerStart = 'true';
+    notice.setAttribute('role', 'alert');
+    const message = document.createElement('span');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.textContent = 'Retry save';
+    const recover = document.createElement('button');
+    recover.type = 'button';
+    recover.textContent = 'Save in new session';
+    notice.append(message, retry, recover);
+    document.body.appendChild(notice);
+    let busy = false;
+    const hasFailure = () => sessionManager.getSolveSaveState().failedCount > 0 || settings.hasSessionSettingsSaveFailure();
+    const render = () => {
+        const state = sessionManager.getSolveSaveState();
+        notice.hidden = !hasFailure();
+        recover.hidden = !state.missingSession || state.unsavedCount === 0;
+        message.textContent = state.missingSession
+            ? `A session was deleted in another tab. ${state.recoverableCount} unsaved solve${state.recoverableCount === 1 ? '' : 's'} can be saved in a new session.`
+            : 'Some changes could not be saved. Keep this page open and retry saving.';
+        retry.disabled = busy;
+        recover.disabled = busy;
+    };
+    const run = async (action) => {
+        if (busy) return;
+        busy = true;
+        render();
+        try {
+            await action();
+        } catch (error) {
+            console.warn('Unable to recover unsaved changes:', error);
+        } finally {
+            busy = false;
+            render();
+        }
+    };
+    retry.addEventListener('click', () => run(async () => {
+        await sessionManager.retryFailedSolvePersistence();
+        await settings.retryFailedSessionSettingsPersistence();
+    }));
+    recover.addEventListener('click', () => run(() => sessionManager.recoverUnsavedSolves()));
+    sessionManager.on('saveStateChanged', render);
+    settings.on('saveStateChanged', render);
+    window.addEventListener('beforeunload', (event) => {
+        if (!hasFailure()) return;
+        event.preventDefault();
+        event.returnValue = '';
+    });
+    render();
+}
+
 let _swUpdateToastWorker = null;
 let _swUpdateReloadPending = false;
 
@@ -599,8 +653,8 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
         reloadBtn.disabled = true;
         reloadBtn.textContent = 'Saving...';
         const waitForPendingSaves = () => Promise.all([
-            sessionManager.waitForPendingSolvePersistence(),
-            settings.waitForPendingSessionSettingsPersistence(),
+            sessionManager.waitForPendingSolvePersistence({ throwOnError: true }),
+            settings.waitForPendingSessionSettingsPersistence({ throwOnError: true }),
         ]);
 
         try {
@@ -636,7 +690,7 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
         } catch (error) {
             _swUpdateReloadPending = false;
             console.warn('Unable to finish saving before update reload:', error);
-            label.textContent = 'Reload failed. Try again.';
+            label.textContent = 'Reload failed. Check unsaved changes and retry.';
             reloadBtn.textContent = 'Reload';
             reloadBtn.disabled = false;
         }
@@ -5675,6 +5729,12 @@ function mapScrambleForPreview(scramble, type = getCurrentScrambleType()) {
     return normalizedScramble
         .split(' ')
         .map((token) => {
+            // Conjugate whole-cube rotations by z2 so yellow-top previews stay oriented correctly (e.g. CMLL x/x')
+            const rotationMatch = token.match(/^([xyXY])(['`´‘’′]?)$/);
+            if (rotationMatch) {
+                const [, axis, modifier] = rotationMatch;
+                return modifier ? axis : `${axis}'`;
+            }
             const mappedFace = yellowTopPreviewFaceMap[token[0]];
             if (!mappedFace) return token;
             return mappedFace + token.slice(1);
@@ -7128,12 +7188,16 @@ async function init() {
     await sessionInitPromise;
     initThemeBackgroundImage();
     await syncScrambleTypeWithActiveSession();
+    if (sessionManager.getSessions().some((session) => session?.scrambleType === '444')) {
+        void preloadScrambleEngines(getSelectedScrambleType(), { preCache444: true });
+    }
     const shouldLoadInitialScramble = !syncInitialScrambleUI();
     if (shouldLoadInitialScramble) {
         // Kick off initial scramble immediately without waiting for secondary UI/modal wiring
         void loadNewScramble();
     }
     initModal();
+    initSaveRecoveryNotice();
     _dailyStreakModalInitOptions = {
         requestHistoryState: pushHistoryState,
         dismissHistoryState: backToDismiss,
@@ -7182,6 +7246,9 @@ async function init() {
         dailyStreakStore.upsertSolve(solve);
         refreshSessionList();
         if (!_skipSolveAddedRefresh) refreshUI();
+    });
+    sessionManager.on('solvesRecovered', (solves) => {
+        solves.forEach((solve) => dailyStreakStore.upsertSolve(solve));
     });
     sessionManager.on('solvePersisted', () => {
         incrementAutoExportSolveSequence();

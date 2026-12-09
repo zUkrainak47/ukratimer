@@ -308,7 +308,7 @@ test('scramble-worker generates clean valid scrambles for heavy 444 and fto puzz
     }
 });
 
-test('scramble.js isolates 444/fto onto a dedicated heavy worker and silently pre-caches 444', async () => {
+test('scramble.js isolates 444/fto onto a dedicated heavy worker, gates 444 pre-cache, terminates crashed/idle workers, and recovers from timeouts', async () => {
     const stored = new Map();
     const prevLocalStorage = globalThis.localStorage;
     const prevWindow = globalThis.window;
@@ -320,8 +320,9 @@ test('scramble.js isolates 444/fto onto a dedicated heavy worker and silently pr
     class FakeWorker {
         constructor(url) {
             this.url = String(url);
-            this.listeners = { message: [], error: [] };
+            this.listeners = { message: [], error: [], messageerror: [] };
             this.messages = [];
+            this.terminated = false;
             spawnedWorkers.push(this);
         }
         addEventListener(type, fn) {
@@ -330,8 +331,14 @@ test('scramble.js isolates 444/fto onto a dedicated heavy worker and silently pr
         postMessage(msg) {
             this.messages.push(msg);
         }
+        terminate() {
+            this.terminated = true;
+        }
         emitMessage(data) {
             for (const fn of this.listeners.message) fn({ data });
+        }
+        emitError(message = 'worker failed') {
+            for (const fn of this.listeners.error) fn({ message });
         }
     }
 
@@ -359,13 +366,16 @@ test('scramble.js isolates 444/fto onto a dedicated heavy worker and silently pr
         assert.equal(mod.isScrambleTypeInitializingSolver('444'), true);
         assert.equal(mod.isScrambleTypeInitializingSolver('333'), false);
 
-        // Preload on 333 spawns only the fast worker and schedules silent 444 pre-cache
+        // Preload on 333 without preCache444 spawns only the fast worker and does NOT schedule 444 pre-cache
         mod.preloadScrambleEngines('333');
         assert.equal(spawnedWorkers.length, 1);
         const fastWorker = spawnedWorkers[0];
+        assert.equal(scheduledTimeouts.find((t) => t.ms >= 2500), undefined, '333-only users must not schedule 444 pre-cache');
 
+        // Explicit preCache444 (when a 444 session exists) schedules the delayed background pre-cache
+        mod.preloadScrambleEngines('333', { preCache444: true });
         const preCacheTimer = scheduledTimeouts.find((t) => t.ms >= 2500);
-        assert.ok(preCacheTimer, 'expected delayed silent 444 pre-cache timer');
+        assert.ok(preCacheTimer, 'expected delayed silent 444 pre-cache timer when preCache444 is enabled');
 
         // Trigger background 444 pre-cache: spawns a SECOND (dedicated heavy) worker
         preCacheTimer.fn();
@@ -380,15 +390,31 @@ test('scramble.js isolates 444/fto onto a dedicated heavy worker and silently pr
         fastWorker.emitMessage({ id: msg333.id, ok: true, scramble: "R U R' U'" });
         assert.equal(await req333, "R U R' U'");
 
-        // Finish silent 444 pre-cache -> cached into localStorage queue & marked warmed
+        // Finish silent 444 pre-cache -> cached into localStorage queue & idle heavy worker terminated
         const msg444 = heavyWorker.messages[0];
         heavyWorker.emitMessage({ id: msg444.id, ok: true, scramble: "Rw2 U2 R2 F2 D'" });
         await new Promise((r) => setTimeout(r, 0));
 
         assert.equal(mod.isScrambleTypeInitializingSolver('444'), false);
+        assert.equal(heavyWorker.terminated, true, 'idle heavy worker should be terminated after caching 444 scramble');
         const savedQueues = JSON.parse(stored.get('cubetimer_scrambleQueues'));
         assert.equal(savedQueues['444'].length, 1);
         assert.equal(savedQueues['444'][0], "Rw2 U2 R2 F2 D'");
+
+        // Error on fast worker terminates it and stale errors from the dead worker cannot clobber its replacement
+        const failingReq = mod.generateScrambleForType('333');
+        fastWorker.emitError('boom');
+        await assert.rejects(failingReq, /boom/);
+        assert.equal(fastWorker.terminated, true);
+
+        const nextReq = mod.generateScrambleForType('333');
+        assert.equal(spawnedWorkers.length, 3);
+        const replacementFastWorker = spawnedWorkers[2];
+        fastWorker.emitError('late stale error');
+        assert.equal(replacementFastWorker.terminated, false, 'stale error must not kill replacement worker');
+        const nextMsg = replacementFastWorker.messages.find((m) => m.action === 'generate' && m.type === '333');
+        replacementFastWorker.emitMessage({ id: nextMsg.id, ok: true, scramble: "U R F'" });
+        assert.equal(await nextReq, "U R F'");
     } finally {
         globalThis.localStorage = prevLocalStorage;
         globalThis.window = prevWindow;
@@ -1745,4 +1771,417 @@ test('app.js initializes custom theme background image eagerly during init() rat
     assert.ok(initBody.includes('initThemeBackgroundImage();'), 'init() must call initThemeBackgroundImage() eagerly');
     assert.ok(appSource.indexOf('const reconcileBackgroundImageState = async') < appSource.indexOf('function initSettingsPanel()'), 'reconcileBackgroundImageState must be defined outside initSettingsPanel()');
     assert.ok(appSource.indexOf('const applyBackgroundImage = ()') < appSource.indexOf('function initSettingsPanel()'), 'applyBackgroundImage must be defined outside initSettingsPanel()');
+});
+
+test('CMLL preview mapping conjugates x/x\' rotations so Roux F2B white blocks stay on D face', async () => {
+    const appSource = fs.readFileSync(path.resolve(__dirname, '../js/app.js'), 'utf8');
+    const faceMapStart = appSource.indexOf('const yellowTopPreviewFaceMap =');
+    const faceMapEnd = appSource.indexOf('});', faceMapStart) + 3;
+    const fnStart = appSource.indexOf('function mapScrambleForPreview(');
+    const fnEnd = appSource.indexOf('\nfunction getScramblePreviewButtonCanvas', fnStart);
+    const previewMapCtx = vm.createContext({
+        YELLOW_TOP_PREVIEW_TYPES: new Set(['ll', 'pll', 'zbll', 'lsll', 'cmll']),
+        supportsCubePreview: () => true,
+        getCurrentScrambleType: () => 'cmll',
+    });
+    vm.runInContext(`${appSource.slice(faceMapStart, faceMapEnd)}\n${appSource.slice(fnStart, fnEnd)}`, previewMapCtx);
+
+    const { applyScramble } = await import('../js/cube-display.js');
+    const posted = [];
+    const workerCtx = createScrambleWorkerContext(posted);
+
+    let sawX = 0;
+    let sawXPrime = 0;
+    let sawX2 = 0;
+    for (let i = 0; i < 60; i += 1) {
+        posted.length = 0;
+        workerCtx.onmessage({ data: { id: i + 1, action: 'generate', type: 'cmll' } });
+        assert.equal(posted[0].ok, true);
+        const scramble = posted[0].scramble;
+        if (/\bx$/.test(scramble)) sawX += 1;
+        if (/\bx'$/.test(scramble)) sawXPrime += 1;
+        if (/\bx2$/.test(scramble)) sawX2 += 1;
+
+        const mapped = previewMapCtx.mapScrambleForPreview(scramble, 'cmll');
+        const faces = applyScramble(mapped, 'yellow-top', 3);
+        // Yellow-top solved F2B has white (color index 0) on D-face left/right columns (indices 0,2,3,5,6,8)
+        const dFace = faces[3];
+        for (const idx of [0, 2, 3, 5, 6, 8]) {
+            assert.equal(dFace[idx], 0, `CMLL scramble "${scramble}" mapped to "${mapped}" flipped F2B off D face`);
+        }
+    }
+    assert.ok(sawX > 0 && sawXPrime > 0 && sawX2 > 0, 'expected CMLL sample to cover x, x\', and x2 rotations');
+});
+
+test('StatsCache.getRollingStatValueAt avoids eager series builds, handles NaN/OOB safely, and graph.js skips 0x0 renders', async () => {
+    const { StatsCache, mo3At, buildRollingStatSeries, parseRollingStatType } = await import('../js/stats.js');
+    const solves = Array.from({ length: 120 }, (_, i) => ({
+        id: `s-${i}`,
+        time: 10000 + ((i * 37) % 900),
+        penalty: null,
+        timestamp: 1700000000000 + i * 1000,
+    }));
+    const cache = new StatsCache();
+    cache.rebuild(solves);
+
+    // Single-point lookup must return exact value without populating _rollingSeries
+    const v50 = cache.getRollingStatValueAt('ao100', 110);
+    assert.equal(Number.isFinite(v50), true);
+    assert.equal(cache._rollingSeries.has('ao100'), false, 'getRollingStatValueAt must not eagerly build full series');
+
+    // Out-of-bounds mo3At returns null, and NaN inputs do not poison Fenwick series
+    assert.equal(mo3At([1000, 2000, 3000], 3), null);
+    const nanTimes = Array.from({ length: 105 }, (_, i) => (i === 1 ? NaN : 10000 + i * 10));
+    const nanSeries = buildRollingStatSeries(nanTimes, parseRollingStatType('ao100'));
+    assert.equal(Number.isFinite(nanSeries.values[104]), true);
+
+    // Hidden 0x0 graph canvas must return early without forcing StatsCache to build rolling series
+    const prevDocument = globalThis.document;
+    const prevWindow = globalThis.window;
+    const prevResizeObserver = globalThis.ResizeObserver;
+    const prevGetComputedStyle = globalThis.getComputedStyle;
+    const prevDpr = globalThis.devicePixelRatio;
+    const prevLocalStorage = globalThis.localStorage;
+    try {
+        globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+        globalThis.devicePixelRatio = 1;
+        globalThis.ResizeObserver = class { observe() {} disconnect() {} };
+        globalThis.getComputedStyle = () => ({ getPropertyValue: () => '#fff' });
+        globalThis.window = {
+            matchMedia: () => ({ matches: false, addEventListener() {}, addListener() {} }),
+            addEventListener() {},
+        };
+        globalThis.document = {
+            documentElement: {},
+            getElementById: () => null,
+            querySelector: () => null,
+            addEventListener() {},
+        };
+        const graphMod = await import(`../js/graph.js?hiddenGraphTest=${Date.now()}`);
+        let drawCalls = 0;
+        const hiddenCanvas = {
+            width: 0,
+            height: 0,
+            clientWidth: 0,
+            clientHeight: 0,
+            parentElement: {},
+            addEventListener() {},
+            getContext: () => ({
+                setTransform() { drawCalls += 1; },
+                clearRect() { drawCalls += 1; },
+            }),
+        };
+        graphMod.initGraph(hiddenCanvas);
+        graphMod.updateGraphData(solves, cache);
+        assert.equal(drawCalls, 0, 'hidden 0x0 canvas must not draw');
+        assert.equal(cache._rollingSeries.size, 0, 'hidden 0x0 canvas must not eagerly build StatsCache rolling series');
+    } finally {
+        globalThis.document = prevDocument;
+        globalThis.window = prevWindow;
+        globalThis.ResizeObserver = prevResizeObserver;
+        globalThis.getComputedStyle = prevGetComputedStyle;
+        globalThis.devicePixelRatio = prevDpr;
+        globalThis.localStorage = prevLocalStorage;
+    }
+});
+
+test('db.updateSession skips deleted sessions, SessionManager handles storageDiverged/deleted addSolve, and DailyStreakStore cancels persist timers & rejects unknown updates', async () => {
+    const prevIndexedDB = globalThis.indexedDB;
+    const prevIDBKeyRange = globalThis.IDBKeyRange;
+    const prevLocalStorage = globalThis.localStorage;
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+
+    const storedLs = new Map();
+    const timers = new Map();
+    let nextTimerId = 1;
+    let failWrites = false;
+    const stores = {
+        sessions: new Map(),
+        solveChunks: new Map(),
+        solves: new Map(),
+    };
+
+    function createStoreObj(name, tx) {
+        const map = stores[name];
+        const makeReq = (fn) => {
+            const req = { onsuccess: null, onerror: null, result: undefined };
+            tx._pending += 1;
+            queueMicrotask(() => {
+                try {
+                    req.result = fn();
+                    req.onsuccess?.({ target: req });
+                } catch (err) {
+                    req.error = err;
+                    req.onerror?.({ target: req });
+                    tx.onerror?.({ target: { error: err } });
+                } finally {
+                    tx._finishOne();
+                }
+            });
+            return req;
+        };
+        return {
+            get: (key) => makeReq(() => structuredClone(map.get(key))),
+            getAll: (range) => makeReq(() => {
+                const entries = Array.from(map.entries()).sort(([a], [b]) => (a < b ? -1 : (a > b ? 1 : 0)));
+                return entries
+                    .filter(([k]) => !range || (k >= range.lower && k <= range.upper))
+                    .map(([, v]) => structuredClone(v));
+            }),
+            count: () => makeReq(() => map.size),
+            put: (val) => makeReq(() => {
+                if (failWrites) throw new DOMException('Storage full', 'QuotaExceededError');
+                map.set(val.id, structuredClone(val));
+                return val.id;
+            }),
+            delete: (keyOrRange) => makeReq(() => {
+                if (keyOrRange && typeof keyOrRange === 'object' && 'lower' in keyOrRange) {
+                    for (const k of Array.from(map.keys())) {
+                        if (k >= keyOrRange.lower && k <= keyOrRange.upper) map.delete(k);
+                    }
+                } else {
+                    map.delete(keyOrRange);
+                }
+            }),
+            clear: () => makeReq(() => { map.clear(); }),
+            index: () => ({
+                getAll: (sessionId) => makeReq(() => Array.from(map.values())
+                    .filter((v) => v.sessionId === sessionId)
+                    .map((v) => structuredClone(v))),
+                openCursor: (range) => {
+                    const req = { onsuccess: null, onerror: null, result: null };
+                    const matching = Array.from(map.entries())
+                        .filter(([, v]) => !range || v.sessionId === range.lower);
+                    let idx = 0;
+                    const step = () => {
+                        tx._pending += 1;
+                        queueMicrotask(() => {
+                            if (idx < matching.length) {
+                                const [k, v] = matching[idx++];
+                                req.result = {
+                                    value: structuredClone(v),
+                                    delete: () => map.delete(k),
+                                    continue: step,
+                                };
+                            } else {
+                                req.result = null;
+                            }
+                            req.onsuccess?.({ target: req });
+                            tx._finishOne();
+                        });
+                    };
+                    step();
+                    return req;
+                },
+            }),
+        };
+    }
+
+    const fakeDb = {
+        objectStoreNames: { contains: (n) => Object.prototype.hasOwnProperty.call(stores, n) },
+        close() {},
+        transaction(names) {
+            const nameList = Array.isArray(names) ? names : [names];
+            const tx = {
+                objectStoreNames: { contains: (n) => nameList.includes(n) },
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+                _pending: 0,
+                _completed: false,
+                _finishOne() {
+                    this._pending -= 1;
+                    if (this._pending === 0 && !this._completed) {
+                        this._completed = true;
+                        setTimeout(() => this.oncomplete?.(), 0);
+                    }
+                },
+                objectStore: (n) => createStoreObj(n, tx),
+            };
+            setTimeout(() => {
+                if (tx._pending === 0 && !tx._completed) {
+                    tx._completed = true;
+                    tx.oncomplete?.();
+                }
+            }, 0);
+            return tx;
+        },
+    };
+
+    globalThis.IDBKeyRange = {
+        bound: (lower, upper) => ({ lower, upper }),
+        only: (value) => ({ lower: value, upper: value }),
+    };
+    globalThis.indexedDB = {
+        open: () => {
+            const req = { onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null, result: fakeDb };
+            queueMicrotask(() => req.onsuccess?.({ target: req }));
+            return req;
+        },
+    };
+    globalThis.localStorage = {
+        getItem: (k) => (storedLs.has(k) ? storedLs.get(k) : null),
+        setItem: (k, v) => storedLs.set(k, String(v)),
+        removeItem: (k) => storedLs.delete(k),
+    };
+    globalThis.window = {
+        setTimeout: (fn) => {
+            const id = nextTimerId++;
+            timers.set(id, fn);
+            return id;
+        },
+        clearTimeout: (id) => timers.delete(id),
+    };
+    globalThis.document = {
+        documentElement: { style: { setProperty() {}, removeProperty() {} }, dataset: {} },
+        body: { classList: { toggle() {}, add() {}, remove() {} } },
+        querySelector: () => null,
+        addEventListener() {},
+    };
+
+    try {
+        storedLs.set('cubetimer_db_v2_ready', '1');
+        const dbMod = await import(`../js/db.js?v=2026120905`);
+        const sessionMod = await import(`../js/session.js?divergedRegression=${Date.now()}`);
+        const streaksMod = await import(`../js/streaks.js?streakRegression=${Date.now()}`);
+
+        await dbMod.addSession({ id: 's1', name: 'S1', createdAt: 1, order: 0, scrambleType: '333', solveCount: 0 });
+        await dbMod.addSession({ id: 's2', name: 'S2', createdAt: 2, order: 1, scrambleType: '333', solveCount: 0 });
+
+        // db.updateSession must NOT resurrect a deleted session
+        await dbMod.deleteSession('s2');
+        await dbMod.updateSession({ id: 's2', name: 'Resurrected?', createdAt: 2, order: 1, scrambleType: '333' });
+        assert.equal(stores.sessions.has('s2'), false, 'updateSession must not resurrect deleted sessions');
+
+        // Re-add s2 with a solve and test SessionManager storageDiverged handling
+        await dbMod.addSession({ id: 's2', name: 'S2', createdAt: 2, order: 1, scrambleType: '333', solveCount: 0 });
+        await dbMod.addSolve({ id: 'sol-a', sessionId: 's2', time: 10000, scramble: 'R', timestamp: 1000 });
+
+        const sm = sessionMod.sessionManager;
+        await sm.init();
+        await sm.ensureSessionSolvesLoaded('s2');
+        assert.equal(sm.getSessionById('s2').solves.length, 1);
+
+        // Simulate cross-tab add on s2 + mark storageDiverged
+        await dbMod.addSolve({ id: 'sol-b', sessionId: 's2', time: 11000, scramble: 'U', timestamp: 2000 });
+        sm.getSessionById('s2').storageDiverged = true;
+
+        // ensureSessionSolvesLoaded must reload diverged sessions
+        await sm.ensureSessionSolvesLoaded('s2');
+        assert.equal(sm.getSessionById('s2').solves.length, 2, 'ensureSessionSolvesLoaded must reload when storageDiverged is true');
+
+        // deleteSession must read DB solve IDs when storageDiverged is true
+        await dbMod.addSolve({ id: 'sol-c', sessionId: 's2', time: 12000, scramble: 'F', timestamp: 3000 });
+        sm.getSessionById('s2').storageDiverged = true;
+        let deletedEvent = null;
+        sm.on('sessionDeleted', (payload) => { deletedEvent = payload; });
+        await sm.deleteSession('s2');
+        assert.deepEqual(deletedEvent.solveIds.sort(), ['sol-a', 'sol-b', 'sol-c']);
+
+        // addSolve on a session deleted in another tab must set storageDiverged and NOT emit solvePersisted
+        let persistedEvents = 0;
+        sm.on('solvePersisted', () => { persistedEvents += 1; });
+        stores.sessions.delete('s1');
+        sm.getSessionById('s1').scrambleType = '444';
+        const orphan = sm.addSolve(9500, "R U R'", false, null, { phaseSplits: [4000, 5500], phaseCount: 2 });
+        await sm.waitForPendingSolvePersistence();
+        assert.equal(persistedEvents, 0, 'addSolve on deleted session must not emit solvePersisted');
+        assert.equal(sm.getSessionById('s1').storageDiverged, true);
+
+        sm.togglePenalty(orphan.id, '+2');
+        sm.setSolveComment(orphan.id, 'Keep this solve');
+        const secondOrphan = sm.addSolve(10000, 'F U');
+        await sm.waitForPendingSolvePersistence();
+        await assert.rejects(sm.waitForPendingSolvePersistence({ throwOnError: true }), /not been saved/);
+        await sm.ensureSessionSolvesLoaded('s1');
+        assert.equal(sm.getAllSolves().some((solve) => solve.id === orphan.id), true, 'refresh must retain the rejected solve');
+        const recoveryBackup = storedLs.get('cubetimer_unsavedSolves');
+        assert.equal(JSON.parse(recoveryBackup)[0].comment, 'Keep this solve');
+
+        // Reload restores the recovery bucket; saving it writes each solve once with all edits intact.
+        const reloadedMod = await import(`../js/session.js?reloadRecovery=${Date.now()}`);
+        const reloaded = reloadedMod.sessionManager;
+        await reloaded.init();
+        assert.equal(reloaded.getSolveSaveState().unsavedCount, 2);
+        failWrites = true;
+        await assert.rejects(reloaded.recoverUnsavedSolves(), /Storage full/);
+        assert.equal(reloaded.getSolveSaveState().unsavedCount, 2, 'failed recovery must retain every unsaved solve');
+        failWrites = false;
+        assert.equal(await reloaded.recoverUnsavedSolves(), 2);
+        await reloaded.waitForPendingSolvePersistence({ throwOnError: true });
+        const recovered = (await dbMod.getAllData()).solves.filter((solve) => solve.id === orphan.id);
+        assert.equal(recovered.length, 1);
+        assert.equal(recovered[0].penalty, '+2');
+        assert.equal(recovered[0].comment, 'Keep this solve');
+        assert.deepEqual(recovered[0].phaseSplits, [4000, 5500]);
+        assert.equal(reloaded.getActiveSession().name, 'Recovered solves');
+        assert.equal(reloaded.getActiveSession().scrambleType, '444', 'reload recovery must preserve the original puzzle');
+        const expectedOrder = [orphan, secondOrphan].sort((a, b) => (a.timestamp - b.timestamp) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).map((solve) => solve.id);
+        assert.deepEqual(reloaded.getAllSolves().map((solve) => solve.id), expectedOrder);
+        assert.equal(await reloaded.recoverUnsavedSolves(), 0, 'repeat recovery must not duplicate solves');
+
+        // A stale local backup after a successful recovery must be deduplicated across sessions on reload.
+        storedLs.set('cubetimer_unsavedSolves', recoveryBackup);
+        const dedupMod = await import(`../js/session.js?dedupRecovery=${Date.now()}`);
+        const retryManager = dedupMod.sessionManager;
+        await retryManager.init();
+        assert.equal(retryManager.getSolveSaveState().unsavedCount, 0);
+        assert.equal((await dbMod.getAllData()).solves.filter((solve) => solve.id === orphan.id).length, 1);
+
+        // A transient write failure blocks strict checks; retry preserves queued adds and later edits in order.
+        failWrites = true;
+        const retryFirst = retryManager.addSolve(12000, 'R U');
+        const retrySecond = retryManager.addSolve(13000, 'F U');
+        retryManager.togglePenalty(retryFirst.id, '+2');
+        retryManager.setSolveComment(retryFirst.id, 'Latest edit');
+        await retryManager.waitForPendingSolvePersistence();
+        await assert.rejects(retryManager.waitForPendingSolvePersistence({ throwOnError: true }), /not been saved/);
+        failWrites = false;
+        await retryManager.retryFailedSolvePersistence();
+        await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+        const retrySolves = (await dbMod.getAllData()).solves;
+        assert.equal(retrySolves.filter((solve) => solve.id === retryFirst.id).length, 1);
+        assert.equal(retrySolves.filter((solve) => solve.id === retrySecond.id).length, 1);
+        assert.equal(retrySolves.find((solve) => solve.id === retryFirst.id).penalty, '+2');
+        assert.equal(retrySolves.find((solve) => solve.id === retryFirst.id).comment, 'Latest edit');
+        assert.equal(retryManager.getSolveSaveState().failedCount, 0);
+
+        // Settings failures remain visible even after settling; retries replay later writes as well.
+        const { settings: settingsStore } = await import('../js/settings.js?v=2026120905');
+        let settingsUnavailable = true;
+        let storedValue = 0;
+        await settingsStore._trackPendingSessionPersistence(() => {
+            if (settingsUnavailable) throw new Error('Settings storage unavailable');
+            storedValue = 1;
+        });
+        await settingsStore._trackPendingSessionPersistence(() => { storedValue = 2; });
+        await settingsStore.waitForPendingSessionSettingsPersistence();
+        await assert.rejects(settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true }), /not been saved/);
+        settingsUnavailable = false;
+        await settingsStore.retryFailedSessionSettingsPersistence();
+        await settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true });
+        assert.equal(storedValue, 2, 'retrying an older settings snapshot must preserve the newer change');
+
+        // DailyStreakStore: unknown solve update must not fabricate a day count, and replaceAll cancels pending persist timer
+        const store = streaksMod.dailyStreakStore;
+        store.setTrackingEnabled(true);
+        store.replaceDayEntries([{ id: 'known-1', timestamp: 1700000000000 }], { persist: true });
+        store.updateSolve({ id: 'unknown-deleted', timestamp: 1700000000000, time: 9000 });
+        const dayKey = streaksMod.toDayKey(1700000000000);
+        assert.equal(store._dayCounts.get(dayKey), 1, 'updateSolve for unknown ID must not inflate day count');
+
+        // Pending _persistTimer must be cancelled by replaceAll(..., { persist: false })
+        store.upsertSolve({ id: 'known-2', timestamp: 1700000001000, time: 8000 });
+        assert.equal(timers.size, 1);
+        store.replaceAll([], { persist: false });
+        assert.equal(timers.size, 0, 'replaceAll must cancel pending _persistTimer');
+    } finally {
+        fakeDb.onversionchange?.();
+        globalThis.indexedDB = prevIndexedDB;
+        globalThis.IDBKeyRange = prevIDBKeyRange;
+        globalThis.localStorage = prevLocalStorage;
+        globalThis.window = prevWindow;
+        globalThis.document = prevDocument;
+    }
 });

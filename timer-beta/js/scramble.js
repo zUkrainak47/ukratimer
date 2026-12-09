@@ -266,19 +266,52 @@ function persistScrambleType() {
 
 // ──── Local Self-Hosted Web Worker Scrambler Engine (Fast + Dedicated Heavy Pools) ────
 
+const FAST_WORKER_REQUEST_TIMEOUT_MS = 20000;
+const HEAVY_WORKER_REQUEST_TIMEOUT_MS = 60000;
+
 function getWorkerPoolKey(type) {
     return HEAVY_WORKER_SCRAMBLE_TYPES.has(sanitizeScrambleType(type)) ? 'heavy' : 'fast';
 }
 
-function createWorkerMessageHandler(poolKey) {
+function terminateScrambleWorker(poolKey, error = null) {
+    const worker = _scrambleWorkers[poolKey];
+    _scrambleWorkers[poolKey] = null;
+    if (poolKey === 'heavy') {
+        _warmedHeavyTypes.clear();
+    }
+    if (worker) {
+        try {
+            worker.terminate?.();
+        } catch (_err) {
+            /* Ignore worker termination failures */
+        }
+    }
+
+    const pendingMap = _workerPendingRequests[poolKey];
+    const pending = Array.from(pendingMap.values());
+    pendingMap.clear();
+
+    if (error) {
+        pending.forEach((entry) => {
+            entry.cleanup?.();
+            entry.reject(error);
+        });
+    }
+}
+
+function createWorkerMessageHandler(poolKey, worker) {
     return (event) => {
+        if (_scrambleWorkers[poolKey] !== worker) return;
         const data = event.data || {};
         const pendingMap = _workerPendingRequests[poolKey];
         const entry = pendingMap.get(data.id);
         if (!entry) return;
 
-        if (data.progress && typeof entry.onProgress === 'function') {
-            entry.onProgress(data.progress);
+        if (data.progress) {
+            entry.resetTimeout?.();
+            if (typeof entry.onProgress === 'function') {
+                entry.onProgress(data.progress);
+            }
             return;
         }
 
@@ -296,23 +329,11 @@ function createWorkerMessageHandler(poolKey) {
     };
 }
 
-function createWorkerErrorHandler(poolKey) {
+function createWorkerErrorHandler(poolKey, worker) {
     return (event) => {
+        if (_scrambleWorkers[poolKey] !== worker) return;
         const message = event?.message || 'Scramble worker crashed.';
-        const error = new Error(message);
-
-        const pendingMap = _workerPendingRequests[poolKey];
-        const pending = Array.from(pendingMap.values());
-        pendingMap.clear();
-        _scrambleWorkers[poolKey] = null;
-        if (poolKey === 'heavy') {
-            _warmedHeavyTypes.clear();
-        }
-
-        pending.forEach((entry) => {
-            entry.cleanup?.();
-            entry.reject(error);
-        });
+        terminateScrambleWorker(poolKey, new Error(message));
     };
 }
 
@@ -325,33 +346,50 @@ function getOrCreateScrambleWorker(poolKey = 'fast') {
     }
 
     // Adopt early pre-warmed worker started from index.html if it matches this pool
+    let worker;
     if (
         typeof window !== 'undefined'
         && window.__ukraScrambleWorker instanceof Worker
         && (window.__ukraScrambleWorkerKind || 'fast') === normalizedPool
     ) {
-        _scrambleWorkers[normalizedPool] = window.__ukraScrambleWorker;
+        worker = window.__ukraScrambleWorker;
         delete window.__ukraScrambleWorker;
         delete window.__ukraScrambleWorkerKind;
     } else {
-        _scrambleWorkers[normalizedPool] = new Worker(SCRAMBLE_WORKER_URL);
+        worker = new Worker(SCRAMBLE_WORKER_URL);
     }
 
-    _scrambleWorkers[normalizedPool].addEventListener('message', createWorkerMessageHandler(normalizedPool));
-    _scrambleWorkers[normalizedPool].addEventListener('error', createWorkerErrorHandler(normalizedPool));
-    return _scrambleWorkers[normalizedPool];
+    _scrambleWorkers[normalizedPool] = worker;
+    worker.addEventListener('message', createWorkerMessageHandler(normalizedPool, worker));
+    const errorHandler = createWorkerErrorHandler(normalizedPool, worker);
+    worker.addEventListener('error', errorHandler);
+    worker.addEventListener('messageerror', errorHandler);
+    return worker;
 }
 
-function postWorkerRequest(payload, { signal = null, onProgress = null } = {}) {
+function postWorkerRequest(payload, { signal = null, onProgress = null, timeoutMs = null } = {}) {
     throwIfBatchGenerationAborted(signal);
     const poolKey = getWorkerPoolKey(payload.type);
     const worker = getOrCreateScrambleWorker(poolKey);
     const pendingMap = _workerPendingRequests[poolKey];
     const id = ++_workerRequestId;
+    const effectiveTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0
+        ? timeoutMs
+        : (poolKey === 'heavy' ? HEAVY_WORKER_REQUEST_TIMEOUT_MS : FAST_WORKER_REQUEST_TIMEOUT_MS);
 
     return new Promise((resolve, reject) => {
+        let timeoutId = null;
+
+        const clearRequestTimeout = () => {
+            if (timeoutId != null) {
+                clearTimeout(timeoutId);
+                timeoutId = null;
+            }
+        };
+
         const handleAbort = () => {
             pendingMap.delete(id);
+            cleanup();
             try {
                 worker.postMessage({ action: 'cancel', id });
             } catch (_err) {
@@ -360,22 +398,44 @@ function postWorkerRequest(payload, { signal = null, onProgress = null } = {}) {
             reject(createAbortError());
         };
 
-        const cleanup = signal
-            ? () => signal.removeEventListener('abort', handleAbort)
-            : null;
+        const cleanup = () => {
+            clearRequestTimeout();
+            if (signal) {
+                signal.removeEventListener('abort', handleAbort);
+            }
+        };
+
+        const armTimeout = () => {
+            clearRequestTimeout();
+            timeoutId = setTimeout(() => {
+                timeoutId = null;
+                if (!pendingMap.has(id) || _scrambleWorkers[poolKey] !== worker) return;
+                terminateScrambleWorker(poolKey, new Error('Scramble worker timed out.'));
+            }, effectiveTimeoutMs);
+            timeoutId?.unref?.();
+        };
 
         if (signal) {
             signal.addEventListener('abort', handleAbort, { once: true });
         }
 
+        armTimeout();
         pendingMap.set(id, {
             resolve,
             reject,
             onProgress,
             cleanup,
+            resetTimeout: armTimeout,
             type: sanitizeScrambleType(payload.type),
         });
-        worker.postMessage({ ...payload, id });
+
+        try {
+            worker.postMessage({ ...payload, id });
+        } catch (error) {
+            pendingMap.delete(id);
+            cleanup();
+            reject(error);
+        }
     });
 }
 
@@ -461,13 +521,13 @@ async function fillScrambleQueue(type) {
     const fillPromise = (async () => {
         try {
             const queue = getScrambleQueue(normalizedType);
-            while (queue.length < SCRAMBLE_QUEUE_TARGET) {
+            while (queue.length < SCRAMBLE_QUEUE_TARGET && normalizedType === _scrambleType) {
                 const scramble = await createScrambleForType(normalizedType);
                 if (caseSelectionRevision != null
                     && caseSelectionRevision !== _caseSelectionRevisions[normalizedType]) return;
                 queue.push(scramble);
                 persistScrambleQueues();
-                if (queue.length < SCRAMBLE_QUEUE_TARGET) {
+                if (queue.length < SCRAMBLE_QUEUE_TARGET && normalizedType === _scrambleType) {
                     await yieldQueueFillTurn(normalizedType);
                 }
             }
@@ -502,7 +562,11 @@ function scheduleQueueFill(type = _scrambleType) {
     const run = () => {
         _queueFillScheduled.delete(normalizedType);
 
-        if (getScrambleQueue(normalizedType).length >= SCRAMBLE_QUEUE_TARGET || _queueFillPromises.has(normalizedType)) {
+        if (
+            normalizedType !== _scrambleType
+            || getScrambleQueue(normalizedType).length >= SCRAMBLE_QUEUE_TARGET
+            || _queueFillPromises.has(normalizedType)
+        ) {
             return;
         }
 
@@ -892,6 +956,11 @@ function scheduleBackground444PreCache() {
             return;
         }
 
+        if (typeof document !== 'undefined' && document.body?.classList?.contains('solving')) {
+            window.setTimeout(scheduleRun, 1500);
+            return;
+        }
+
         const requestPromise = postWorkerRequest({ action: 'generate', type: '444' })
             .then((response) => normalizeGeneratedScrambleForType('444', response.scramble))
             .catch(() => null);
@@ -907,19 +976,28 @@ function scheduleBackground444PreCache() {
                 getScrambleQueue('444').push(scramble);
                 persistScrambleQueues();
             }
+            // Release the heavy worker's pruning tables once the scramble is cached if the user isn't on a heavy event
+            if (
+                !HEAVY_WORKER_SCRAMBLE_TYPES.has(_scrambleType)
+                && _workerPendingRequests.heavy.size === 0
+            ) {
+                terminateScrambleWorker('heavy');
+            }
         });
     };
 
-    window.setTimeout(() => {
+    const scheduleRun = () => {
         if (typeof window.requestIdleCallback === 'function') {
             window.requestIdleCallback(run, { timeout: 2500 });
             return;
         }
         run();
-    }, BACKGROUND_444_PRECACHE_DELAY_MS);
+    };
+
+    window.setTimeout(scheduleRun, BACKGROUND_444_PRECACHE_DELAY_MS);
 }
 
-export function preloadScrambleEngines(type = _scrambleType) {
+export function preloadScrambleEngines(type = _scrambleType, { preCache444 = false } = {}) {
     const normalizedType = sanitizeScrambleType(type);
     if (typeof Worker !== 'function') {
         return Promise.resolve();
@@ -937,7 +1015,9 @@ export function preloadScrambleEngines(type = _scrambleType) {
         }
     }
 
-    scheduleBackground444PreCache();
+    if (preCache444) {
+        scheduleBackground444PreCache();
+    }
     return Promise.resolve();
 }
 

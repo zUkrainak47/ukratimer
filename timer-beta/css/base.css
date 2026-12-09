@@ -699,6 +699,41 @@ body.instant-mobile-timer-layout #timer-display-wrapper {
     transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
+.save-recovery-notice {
+    position: fixed;
+    top: calc(var(--safe-area-top, 0px) + 12px);
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 1500;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    width: max-content;
+    max-width: calc(100vw - 24px);
+    box-sizing: border-box;
+    padding: 12px;
+    border: 1px solid var(--accent);
+    border-radius: var(--radius-lg, 10px);
+    background: var(--floating-surface, #161b22);
+    color: var(--text-primary);
+    box-shadow: var(--shadow-lg);
+    font-size: var(--text-sm, 13px);
+}
+
+.save-recovery-notice[hidden] { display: none; }
+
+.save-recovery-notice button {
+    border: 1px solid var(--surface-border);
+    border-radius: var(--radius-sm, 4px);
+    padding: 6px 10px;
+    background: var(--bg-secondary);
+    color: var(--text-primary);
+    font: inherit;
+    cursor: pointer;
+}
+
 .sw-update-toast.visible {
     opacity: 1;
     transform: translateY(0);

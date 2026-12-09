@@ -4,13 +4,40 @@ const DAY_COUNTS_CACHE_KEY = 'cubetimer_dailyStreakDayCountsCache_v1';
 
 // Fast local-day boundary cache: avoids constructing Date objects & string padding
 // on consecutive chronological solve timestamps in the same local calendar day.
+const DAY_KEY_TZ_RECHECK_MS = 60000;
 let _cachedDayStartMs = NaN;
 let _cachedDayEndMs = NaN;
 let _cachedDayKey = '';
+let _cachedDayTzOffset = NaN;
+let _cachedDayCheckedAt = 0;
+
+function resetDayKeyCache() {
+    _cachedDayStartMs = NaN;
+    _cachedDayEndMs = NaN;
+    _cachedDayKey = '';
+    _cachedDayTzOffset = NaN;
+    _cachedDayCheckedAt = 0;
+}
+
+if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') {
+            resetDayKeyCache();
+        }
+    });
+}
 
 export function toDayKey(timestamp) {
     if (timestamp >= _cachedDayStartMs && timestamp < _cachedDayEndMs) {
-        return _cachedDayKey;
+        const now = Date.now();
+        if ((now - _cachedDayCheckedAt) < DAY_KEY_TZ_RECHECK_MS) {
+            return _cachedDayKey;
+        }
+        if (new Date(_cachedDayStartMs).getTimezoneOffset() === _cachedDayTzOffset) {
+            _cachedDayCheckedAt = now;
+            return _cachedDayKey;
+        }
+        resetDayKeyCache();
     }
 
     const date = new Date(timestamp);
@@ -18,7 +45,8 @@ export function toDayKey(timestamp) {
     const monthIndex = date.getMonth();
     const dayNum = date.getDate();
 
-    const startMs = new Date(year, monthIndex, dayNum).getTime();
+    const startDate = new Date(year, monthIndex, dayNum);
+    const startMs = startDate.getTime();
     const endMs = new Date(year, monthIndex, dayNum + 1).getTime();
     const month = monthIndex < 9 ? `0${monthIndex + 1}` : String(monthIndex + 1);
     const day = dayNum < 10 ? `0${dayNum}` : String(dayNum);
@@ -28,6 +56,8 @@ export function toDayKey(timestamp) {
         _cachedDayStartMs = startMs;
         _cachedDayEndMs = endMs;
         _cachedDayKey = key;
+        _cachedDayTzOffset = startDate.getTimezoneOffset();
+        _cachedDayCheckedAt = Date.now();
     }
 
     return key;
@@ -102,6 +132,9 @@ function loadCachedDayCounts() {
 }
 
 export function clearCachedDayCounts() {
+    if (typeof dailyStreakStore !== 'undefined' && dailyStreakStore) {
+        dailyStreakStore._cancelScheduledPersistDayCounts();
+    }
     if (typeof localStorage === 'undefined') return;
     try {
         localStorage.removeItem(DAY_COUNTS_CACHE_KEY);
@@ -250,6 +283,14 @@ export class DailyStreakStore {
         }
     }
 
+    _cancelScheduledPersistDayCounts() {
+        if (!this._persistTimer) return;
+        if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+            window.clearTimeout(this._persistTimer);
+        }
+        this._persistTimer = 0;
+    }
+
     _schedulePersistDayCounts() {
         if (typeof window === 'undefined' || typeof window.setTimeout !== 'function') {
             saveCachedDayCounts(this._dayCounts);
@@ -264,7 +305,7 @@ export class DailyStreakStore {
 
     async init({ force = false } = {}) {
         if (!force && this._dayEntriesLoaded) return this;
-        if (this._initPromise) {
+        while (this._initPromise) {
             await this._initPromise;
             if (!force) return this;
         }
@@ -272,7 +313,7 @@ export class DailyStreakStore {
         const replayLog = force ? [] : this._preInitMutations.slice();
         this._inFlightRecorders.add(replayLog);
 
-        this._initPromise = db.getSolveDayEntries()
+        const currentPromise = db.getSolveDayEntries()
             .then((entries) => {
                 this._inFlightRecorders.delete(replayLog);
                 // Only overwrite if no concurrent full hydration completed with newer data
@@ -288,12 +329,16 @@ export class DailyStreakStore {
             })
             .finally(() => {
                 this._inFlightRecorders.delete(replayLog);
-                this._initPromise = null;
+                if (this._initPromise === currentPromise) {
+                    this._initPromise = null;
+                }
             });
-        return this._initPromise;
+        this._initPromise = currentPromise;
+        return currentPromise;
     }
 
     replaceDayEntries(entries, { persist = true } = {}) {
+        this._cancelScheduledPersistDayCounts();
         this._solves.clear();
         this._solveDayKeys.clear();
         this._dayCounts.clear();
@@ -315,6 +360,7 @@ export class DailyStreakStore {
     }
 
     replaceAll(solves, { persist = true } = {}) {
+        this._cancelScheduledPersistDayCounts();
         this._solves.clear();
         this._solveDayKeys.clear();
         this._dayCounts.clear();
@@ -333,7 +379,7 @@ export class DailyStreakStore {
 
     async ensureSolvesHydrated({ force = false } = {}) {
         if (!force && this._solvesHydrated) return this;
-        if (this._hydratePromise) {
+        while (this._hydratePromise) {
             await this._hydratePromise;
             if (!force) return this;
         }
@@ -341,7 +387,7 @@ export class DailyStreakStore {
         const replayLog = force ? [] : this._preInitMutations.slice();
         this._inFlightRecorders.add(replayLog);
 
-        this._hydratePromise = db.getAllData()
+        const currentPromise = db.getAllData()
             .then(({ solves }) => {
                 this._inFlightRecorders.delete(replayLog);
                 this.replaceAll(solves, { persist: false });
@@ -351,9 +397,12 @@ export class DailyStreakStore {
             })
             .finally(() => {
                 this._inFlightRecorders.delete(replayLog);
-                this._hydratePromise = null;
+                if (this._hydratePromise === currentPromise) {
+                    this._hydratePromise = null;
+                }
             });
-        return this._hydratePromise;
+        this._hydratePromise = currentPromise;
+        return currentPromise;
     }
 
     _upsertSolveInternal(solve) {
@@ -379,12 +428,12 @@ export class DailyStreakStore {
     _updateExistingSolveInternal(solve) {
         if (!solve?.id) return;
         // Updating penalty/comment on an existing solve never changes its timestamp;
-        // avoid double-counting in _dayCounts when _solveDayKeys is not yet hydrated.
-        if (this._dayEntriesLoaded || this._solveDayKeys.has(solve.id)) {
+        // only update solves already tracked so we never double-count or fabricate phantom counts.
+        if (this._solveDayKeys.has(solve.id)) {
             this._upsertSolveInternal(solve);
             return;
         }
-        if (this._solvesHydrated) {
+        if (this._solvesHydrated && this._solves.has(solve.id)) {
             const storedSolve = cloneSolve(solve);
             this._solves.set(storedSolve.id, storedSolve);
         }

@@ -66,6 +66,7 @@
         try {
           const worker = new Worker('js/scramblers/scramble-worker.js?v=2026120905');
           const clearFailedBootWorker = () => {
+            try { worker.terminate(); } catch (_e) {}
             if (window.__ukraScrambleWorker === worker) {
               delete window.__ukraScrambleWorker;
               delete window.__ukraScrambleWorkerKind;

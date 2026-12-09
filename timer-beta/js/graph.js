@@ -829,15 +829,31 @@ function getLineStatValue(statType, index, allTimes) {
 
 function render() {
     if (!_canvas || !_ctx) return;
+    const dpr = typeof devicePixelRatio === 'number' && devicePixelRatio > 0 ? devicePixelRatio : 1;
+    const w = _canvas.width / dpr;
+    const h = _canvas.height / dpr;
+    const drawX = PADDING.left;
+    const drawY = PADDING.top;
+    const drawW = w - PADDING.left - PADDING.right;
+    const drawH = h - PADDING.top - PADDING.bottom;
+    if (
+        w <= 0
+        || h <= 0
+        || drawW <= 0
+        || drawH <= 0
+        || (typeof _canvas.clientWidth === 'number' && _canvas.clientWidth <= 0)
+        || (typeof _canvas.clientHeight === 'number' && _canvas.clientHeight <= 0)
+    ) {
+        return;
+    }
+
     const state = getViewState();
     const ctx = _ctx;
     const COLORS = getColors();
-    const w = _canvas.width / devicePixelRatio;
-    const h = _canvas.height / devicePixelRatio;
     const activeIndex = getActiveFocusedIndex();
     _tooltipHitArea = null;
 
-    ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, w, h);
 
     if (_solves.length === 0) {
@@ -862,11 +878,6 @@ function render() {
     // Bounds for looping (ensure we cover the fractional range)
     const startIdx = Math.max(0, Math.floor(viewOffset));
     const endIdx = Math.min(totalCount - 1, Math.ceil(viewOffset + visibleCount));
-
-    const drawX = PADDING.left;
-    const drawY = PADDING.top;
-    const drawW = w - PADDING.left - PADDING.right;
-    const drawH = h - PADDING.top - PADDING.bottom;
 
     const visiblePointCount = Math.max(1, endIdx - startIdx + 1);
     const maxRenderSamples = Math.max(2000, Math.floor(drawW * 1.6));

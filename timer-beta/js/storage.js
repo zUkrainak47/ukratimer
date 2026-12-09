@@ -1254,6 +1254,7 @@ export async function exportAll() {
 export async function importAll(data, { mode = IMPORT_MODE_REWRITE, onProgress = null } = {}) {
     if (!data || typeof data !== 'object') return;
 
+    await _runBeforeDataExportHooks();
     const importMode = _normalizeImportMode(mode);
     const existingData = importMode === IMPORT_MODE_MERGE
         ? await db.getAllData()
@@ -1696,6 +1697,7 @@ export async function convertSessionCsv(text, { onProgress = null } = {}) {
 }
 
 export async function importSessionCsv(text, { mode = IMPORT_MODE_REWRITE, onProgress = null } = {}) {
+    await _runBeforeDataExportHooks();
     const importMode = _normalizeImportMode(mode);
     const PARSE_PERCENT = 45;
     const WRITE_PERCENT = 55;
@@ -2683,6 +2685,7 @@ export function isCsTimerFormat(data) {
 export async function importCsTimer(csData, { mode = IMPORT_MODE_REWRITE, onProgress = null } = {}) {
     if (!csData || typeof csData !== 'object') return;
 
+    await _runBeforeDataExportHooks();
     const importMode = _normalizeImportMode(mode);
     const existingData = importMode === IMPORT_MODE_MERGE
         ? await db.getAllData()

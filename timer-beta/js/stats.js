@@ -155,7 +155,7 @@ export function mo3(times) {
  * Compute mo3 at a specific index (using solves up to and including index).
  */
 export function mo3At(times, index) {
-    if (index < 2) return null;
+    if (index < 2 || index >= times.length) return null;
     const a = times[index - 2];
     const b = times[index - 1];
     const c = times[index];
@@ -277,7 +277,7 @@ function buildCoordinateCompression(times) {
     let finiteCount = 0;
     for (let i = 0; i < n; i += 1) {
         const t = times[i];
-        if (t !== Infinity) {
+        if (Number.isFinite(t)) {
             finiteScratch[finiteCount++] = t;
         }
     }
@@ -309,7 +309,7 @@ function buildCoordinateCompression(times) {
 
     for (let i = 0; i < n; i += 1) {
         const t = times[i];
-        if (t === Infinity) continue;
+        if (!Number.isFinite(t)) continue;
 
         let lo = 0;
         let hi = uniqueCount - 1;
@@ -1167,8 +1167,14 @@ export class StatsCache {
     }
 
     getRollingStatValueAt(statType, i) {
-        const entry = this._ensureRollingSeries(statType);
-        return entry?.values[i] ?? null;
+        const config = parseRollingStatType(statType);
+        if (!config) return null;
+        if (!Number.isInteger(i) || i < 0 || i >= this._times.length) return null;
+        const cached = this._rollingSeries.get(config.type);
+        if (cached && i < cached.values.length) {
+            return cached.values[i] ?? null;
+        }
+        return rollingStatAt(this._times, i, config);
     }
 
     isRollingStatNewBestAt(statType, i) {

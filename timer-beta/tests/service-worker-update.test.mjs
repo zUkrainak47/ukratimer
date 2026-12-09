@@ -181,3 +181,27 @@ test('failed activation cleans up and lets the user retry without reloading', as
     toast.controllerChange();
     assert.equal(toast.toastCount, 2, 'failure must release the update state');
 });
+
+for (const source of ['solves', 'settings']) {
+    test(`failed ${source} saves block activation and reload until a successful retry`, async () => {
+        let failed = true;
+        const checkSave = ({ throwOnError } = {}) => {
+            assert.equal(throwOnError, true, 'update reload must opt into strict checks');
+            return failed ? Promise.reject(new Error('Changes have not been saved')) : Promise.resolve();
+        };
+        const toast = createUpdateToast(source === 'solves'
+            ? { waitForSolves: checkSave }
+            : { waitForSettings: checkSave });
+        await toast.click();
+        assert.equal(toast.reloadCount, 0);
+        assert.equal(toast.messages.length, 0, 'failed saves must prevent worker activation');
+        assert.equal(toast.button.disabled, false);
+
+        failed = false;
+        const retry = toast.click();
+        await settle();
+        toast.controllerChange();
+        await retry;
+        assert.equal(toast.reloadCount, 1, 'resolved failures must not permanently block updating');
+    });
+}

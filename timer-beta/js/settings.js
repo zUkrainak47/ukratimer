@@ -1005,6 +1005,8 @@ class Settings extends EventEmitter {
         this._persistSessionSettings = null;
         this._persistSessionScopePersistence = null;
         this._pendingSessionPersistence = new Set();
+        this._sessionPersistenceOperations = [];
+        this._retrySessionPersistencePromise = null;
         registerBeforeDataExportHook(() => this.waitForPendingSessionSettingsPersistence());
         const loaded = load('settings', {});
         this._settings = {
@@ -1150,9 +1152,43 @@ class Settings extends EventEmitter {
         this._persistSessionScopePersistence = typeof callback === 'function' ? callback : null;
     }
 
-    async waitForPendingSessionSettingsPersistence() {
+    async waitForPendingSessionSettingsPersistence({ throwOnError = false } = {}) {
         while (this._pendingSessionPersistence.size > 0) {
             await Promise.allSettled(Array.from(this._pendingSessionPersistence));
+        }
+        if (throwOnError && this.hasSessionSettingsSaveFailure()) {
+            throw new Error('Some settings have not been saved. Retry saving before reloading.');
+        }
+    }
+
+    hasSessionSettingsSaveFailure() {
+        return this._sessionPersistenceOperations.some((operation) => operation.error);
+    }
+
+    async retryFailedSessionSettingsPersistence() {
+        if (this._retrySessionPersistencePromise) return this._retrySessionPersistencePromise;
+        const retry = (async () => {
+            await this.waitForPendingSessionSettingsPersistence();
+            // Replay later successful writes too, so retrying an older snapshot cannot undo them.
+            while (this._sessionPersistenceOperations.length > 0) {
+                const operation = this._sessionPersistenceOperations[0];
+                await operation.promise;
+                try {
+                    await operation.taskFactory();
+                    this._sessionPersistenceOperations.shift();
+                } catch (error) {
+                    operation.error = error;
+                    throw error;
+                } finally {
+                    this.emit('saveStateChanged');
+                }
+            }
+        })();
+        this._retrySessionPersistencePromise = retry;
+        try {
+            await retry;
+        } finally {
+            this._retrySessionPersistencePromise = null;
         }
     }
 
@@ -1342,23 +1378,33 @@ class Settings extends EventEmitter {
     }
 
     _trackPendingSessionPersistence(taskFactory, errorLabel = 'Failed to save session settings:') {
+        const operation = { taskFactory, error: null, done: false, promise: null };
+        this._sessionPersistenceOperations.push(operation);
         let taskResult;
         try {
             // Run immediately so the session manager updates in-memory session state
             // before other writes serialize the same session record.
             taskResult = taskFactory();
         } catch (error) {
-            console.warn(errorLabel, error);
-            return Promise.resolve();
+            taskResult = Promise.reject(error);
         }
 
         const persistTask = Promise.resolve(taskResult)
             .catch((error) => {
+                operation.error = error;
                 console.warn(errorLabel, error);
             })
             .finally(() => {
+                operation.done = true;
+                if (!this._retrySessionPersistencePromise) {
+                    while (this._sessionPersistenceOperations[0]?.done && !this._sessionPersistenceOperations[0].error) {
+                        this._sessionPersistenceOperations.shift();
+                    }
+                }
                 this._pendingSessionPersistence.delete(persistTask);
+                this.emit('saveStateChanged');
             });
+        operation.promise = persistTask;
         this._pendingSessionPersistence.add(persistTask);
         return persistTask;
     }
@@ -1390,8 +1436,9 @@ class Settings extends EventEmitter {
         ));
         if (uniqueKeys.length === 0) return Promise.resolve();
 
+        const activeSessionId = this._activeSessionId;
         return this._trackPendingSessionPersistence(
-            () => this._persistSessionScopePersistence(uniqueKeys, scope, { activeSessionId: this._activeSessionId }),
+            () => this._persistSessionScopePersistence(uniqueKeys, scope, { activeSessionId }),
             'Failed to update session scope persistence:',
         );
     }

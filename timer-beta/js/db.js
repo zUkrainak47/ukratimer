@@ -276,9 +276,12 @@ function _notifyBlockedUpgrade() {
     });
 }
 
-function _attachDBLifecycleHandlers(db) {
+function _attachDBLifecycleHandlers(db, onVersionChange = null) {
     db.onversionchange = () => {
         db.close();
+        if (typeof onVersionChange === 'function') {
+            onVersionChange();
+        }
         if (_db === db) {
             _db = null;
             _openDBPromise = null;
@@ -301,7 +304,8 @@ export async function openDB() {
     if (_db) return _db;
     if (_openDBPromise) return _openDBPromise;
 
-    _openDBPromise = (async () => {
+    let closedDuringOpen = false;
+    const currentOpenPromise = (async () => {
         const db = await new Promise((resolve, reject) => {
             const request = indexedDB.open(DB_NAME, DB_VERSION);
 
@@ -327,7 +331,12 @@ export async function openDB() {
             request.onblocked = _notifyBlockedUpgrade;
             request.onsuccess = (event) => {
                 const openedDb = event.target.result;
-                _attachDBLifecycleHandlers(openedDb);
+                _attachDBLifecycleHandlers(openedDb, () => {
+                    closedDuringOpen = true;
+                    if (_openDBPromise === currentOpenPromise) {
+                        _openDBPromise = null;
+                    }
+                });
                 resolve(openedDb);
             };
             request.onerror = (event) => reject(event.target.error);
@@ -338,7 +347,9 @@ export async function openDB() {
         const isAlreadyReady = hasLocalStorage && !hasLegacyLocalSessions && localStorage.getItem(DB_V2_READY_KEY) === '1';
 
         if (!isAlreadyReady) {
-            await _migrateFromLocalStorage(db);
+            if (hasLocalStorage) {
+                await _migrateFromLocalStorage(db);
+            }
             await _migrateLegacySolvesStore(db);
             await _backfillSessionSolveCounts(db);
             if (hasLocalStorage && !localStorage.getItem(STORAGE_PREFIX + 'sessions')) {
@@ -350,31 +361,50 @@ export async function openDB() {
             }
         }
 
+        if (closedDuringOpen) {
+            if (_openDBPromise === currentOpenPromise) {
+                _openDBPromise = null;
+            }
+            throw new Error('UkraTimer storage was closed due to a database upgrade during startup.');
+        }
+
         _db = db;
         return db;
     })().catch((error) => {
-        _openDBPromise = null;
+        if (_openDBPromise === currentOpenPromise) {
+            _openDBPromise = null;
+        }
         throw error;
     });
 
-    return _openDBPromise;
+    _openDBPromise = currentOpenPromise;
+    return currentOpenPromise;
 }
 
 // ──── Migration ────
 
 async function _migrateFromLocalStorage(db) {
+    if (typeof localStorage === 'undefined') return;
     const raw = localStorage.getItem(STORAGE_PREFIX + 'sessions');
     if (!raw) return;
 
     if (await _hasExistingIndexedAppData(db)) {
         if (localStorage.getItem(LOCAL_STORAGE_MIGRATION_SKIPPED_KEY) !== 'true') {
             console.warn('Skipping embedded localStorage migration because IndexedDB already contains timer data. Keeping localStorage sessions as a backup.');
-            localStorage.setItem(LOCAL_STORAGE_MIGRATION_SKIPPED_KEY, 'true');
+            try {
+                localStorage.setItem(LOCAL_STORAGE_MIGRATION_SKIPPED_KEY, 'true');
+            } catch (_err) {
+                /* Ignore storage quota errors */
+            }
         }
         return;
     }
 
-    localStorage.removeItem(LOCAL_STORAGE_MIGRATION_SKIPPED_KEY);
+    try {
+        localStorage.removeItem(LOCAL_STORAGE_MIGRATION_SKIPPED_KEY);
+    } catch (_err) {
+        /* Ignore storage errors */
+    }
 
     let oldSessions;
     try {
@@ -387,12 +417,22 @@ async function _migrateFromLocalStorage(db) {
     if (!Array.isArray(oldSessions) || oldSessions.length === 0) return;
     if (!oldSessions.some((session) => Array.isArray(session.solves))) return;
 
-    console.log('Migrating embedded localStorage sessions to chunked IndexedDB...');
-
-    const tx = db.transaction(_getStoreNames(db, ['sessions', 'solveChunks', 'solves']), 'readwrite');
+    const storeNames = _getStoreNames(db, ['sessions', 'solveChunks', 'solves']);
+    const tx = db.transaction(storeNames, 'readwrite');
     const sessionStore = tx.objectStore('sessions');
     const chunkStore = tx.objectStore('solveChunks');
     const solveStore = tx.objectStoreNames.contains('solves') ? tx.objectStore('solves') : null;
+
+    // Re-check inside the readwrite transaction to prevent another racing tab's data from being cleared.
+    const existingCounts = await Promise.all(
+        storeNames.map((storeName) => _requestToPromise(tx.objectStore(storeName).count())),
+    );
+    if (existingCounts.some((count) => count > 0)) {
+        await _txComplete(tx);
+        return;
+    }
+
+    console.log('Migrating embedded localStorage sessions to chunked IndexedDB...');
 
     sessionStore.clear();
     chunkStore.clear();
@@ -415,8 +455,12 @@ async function _migrateFromLocalStorage(db) {
     });
 
     await _txComplete(tx);
-    localStorage.removeItem(STORAGE_PREFIX + 'sessions');
-    localStorage.removeItem(LOCAL_STORAGE_MIGRATION_SKIPPED_KEY);
+    try {
+        localStorage.removeItem(STORAGE_PREFIX + 'sessions');
+        localStorage.removeItem(LOCAL_STORAGE_MIGRATION_SKIPPED_KEY);
+    } catch (_err) {
+        /* Ignore storage errors */
+    }
     console.log('Chunked localStorage migration complete.');
 }
 
@@ -429,13 +473,25 @@ async function _migrateLegacySolvesStore(db) {
     const legacySolveCount = await _countStore(db, 'solves');
     if (legacySolveCount === 0) return;
 
-    console.log('Migrating per-solve IndexedDB records to chunked storage...');
-
-    const sessions = await _getAll(db, 'sessions');
     const tx = db.transaction(['sessions', 'solves', 'solveChunks'], 'readwrite');
     const sessionStore = tx.objectStore('sessions');
     const solveStore = tx.objectStore('solves');
     const chunkStore = tx.objectStore('solveChunks');
+
+    // Re-check inside the readwrite transaction so a concurrent tab cannot overwrite
+    // migrated sessions with solveCount: 0 after the first tab clears the legacy solves store.
+    const [txChunkCount, txSolveCount, sessions] = await Promise.all([
+        _requestToPromise(chunkStore.count()),
+        _requestToPromise(solveStore.count()),
+        _requestToPromise(sessionStore.getAll()),
+    ]);
+    if (txChunkCount > 0 || txSolveCount === 0) {
+        await _txComplete(tx);
+        return;
+    }
+
+    console.log('Migrating per-solve IndexedDB records to chunked storage...');
+
     const solveIndex = solveStore.index('sessionId');
 
     for (const session of sessions) {
@@ -533,6 +589,20 @@ export async function addSession(session) {
     return _txComplete(tx);
 }
 
+/** Save a recovery session and its solves atomically. */
+export async function addSessionWithSolves(session, solves) {
+    const db = await openDB();
+    const tx = db.transaction(['sessions', 'solveChunks'], 'readwrite');
+    const ordered = _sanitizeChunkSolves(solves, session.id).sort(_compareSolvesByTimestamp);
+    tx.objectStore('sessions').put(_normalizeSessionForStorage(session, ordered.length, {
+        storageRevision: 1,
+        chunksCanonical: true,
+    }));
+    const chunkStore = tx.objectStore('solveChunks');
+    _buildSessionChunks(session.id, ordered, { sort: false }).forEach((chunk) => chunkStore.put(chunk));
+    await _txComplete(tx);
+}
+
 export async function updateSession(session) {
     const db = await openDB();
     const tx = db.transaction(_getStoreNames(db, ['sessions', 'solveChunks']), 'readwrite');
@@ -540,6 +610,10 @@ export async function updateSession(session) {
     const existingSession = session?.id
         ? await _requestToPromise(sessionStore.get(session.id))
         : null;
+    if (!existingSession) {
+        await _txComplete(tx);
+        return;
+    }
     let preservedSolveCount = null;
 
     if (Number.isFinite(existingSession?.solveCount)) {
