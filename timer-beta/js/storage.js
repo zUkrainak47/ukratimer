@@ -1,4 +1,4 @@
-import * as db from './db.js?v=2026120904';
+import * as db from './db.js?v=2026120905';
 import {
     STORAGE_PREFIX,
     load,
@@ -6,19 +6,19 @@ import {
     remove,
     registerBeforeDataExportHook,
     runBeforeDataExportHooks as _runBeforeDataExportHooks,
-} from './storage-kv.js?v=2026120904';
+} from './storage-kv.js?v=2026120905';
 import {
     SETTING_SCOPE_GLOBAL,
     SETTING_SCOPE_SESSION,
     SUMMARY_STATS_SCOPE_SETTING_KEYS,
     normalizeSettingScopes,
-} from './setting-scopes.js?v=2026120904';
+} from './setting-scopes.js?v=2026120905';
 import {
     buildCsTimerTrainerCaseMetadata,
     buildCsTimerTrainerSelections,
     normalizeCsTimerTrainerSelections,
     resolveCsTimerTrainerCaseMetadata,
-} from './cstimer-trainer-metadata.mjs?v=2026120904';
+} from './cstimer-trainer-metadata.mjs?v=2026120905';
 
 export { load, save, remove, registerBeforeDataExportHook };
 

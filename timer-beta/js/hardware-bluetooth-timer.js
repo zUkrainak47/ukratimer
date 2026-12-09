@@ -1,5 +1,5 @@
-import { createAes128 } from './crypto-aes128.js?v=2026120904';
-import { EventEmitter } from './utils.js?v=2026120904';
+import { createAes128 } from './crypto-aes128.js?v=2026120905';
+import { EventEmitter } from './utils.js?v=2026120905';
 
 const STORAGE_KEY_MAC_MAP = 'ukratimer-bluetooth-timer-mac-map-v1';
 

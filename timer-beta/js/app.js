@@ -1,19 +1,19 @@
-import { timer, State as TimerState } from './timer.js?v=2026120904';
-import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getOllCaseSelection, setOllCaseSelection, getPllCaseSelection, setPllCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js?v=2026120904';
-import { OLL_CASE_IDS, PLL_CASE_IDS } from './trainer-case-ids.js?v=2026120904';
-import { sessionManager } from './session.js?v=2026120904';
-import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js?v=2026120904';
-import { buildRollingBestFlags, buildRollingStatSeries, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js?v=2026120904';
-import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatTimerDisplayTime, getEffectiveTime, getSolvePhaseSplits, normalizePhaseCount, formatDate, formatReadableDate, formatDateTime, parseCustomStatsFilter, parseTimeInputToMs, truncateTimeDisplay } from './utils.js?v=2026120904';
-import { initModal, showSolveDetail, showAverageDetail, showTextDetail, closeModal, closeMoveSessionMenus, customConfirm, customConfirmChoice, customPrompt, getModalSelectionContext, setModalStatNavigator, setModalCloseHandler, setModalStatButtons, armModalGhostClickGuard } from './modal.js?v=2026120904';
-import { applyFtoScramble, applyMegaminxScramble, applyPyraminxScramble, applyScramble, applySquare1Scramble, applySkewbScramble, applyClockScramble, clearCubeDisplay, drawFtoHalfPreview, drawMegaminxFacePreview, drawSquare1, drawClock, initCubeDisplay, updateCubeDisplay, updateLastLayerTopView, updateFtoDisplay, updateMegaminxDisplay, updatePyraminxDisplay, updateSquare1Display, updateSkewbDisplay, updateClockDisplay } from './cube-display.js?v=2026120904';
-import { initGraph, updateGraph, updateGraphData, setLineVisibility, getLineVisibility, applyAction, graphEvents, getGraphLineDefinitions, setGraphViewMode } from './graph.js?v=2026120904';
-import { load, save } from './storage-kv.js?v=2026120904';
-import { connectGoogleDrive, consumeAuthSession, exportBackupToGoogleDrive, getGoogleDriveBackupInfo, hasGoogleDriveSession, importBackupFromGoogleDrive, isGoogleDriveSyncConfigured, restoreGoogleDriveSession, signOutOfGoogleDrive } from './google-drive-sync.js?v=2026120904';
-import { dailyStreakStore, normalizeDailyStreakGoal } from './streaks.js?v=2026120904';
-import { isHardwareTimeEntryMode, isTypingTimeEntryMode, normalizeTimeEntryMode, TIME_ENTRY_MODE_BLUETOOTH, TIME_ENTRY_MODE_STACKMAT, TIME_ENTRY_MODE_TIMER } from './time-entry.js?v=2026120904';
-import { battleManager } from './battle.js?v=2026120904';
-import { CHANGELOG_ENTRIES, LATEST_CHANGELOG_ENTRY_ID } from './changelog.js?v=2026120904';
+import { timer, State as TimerState } from './timer.js?v=2026120905';
+import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getOllCaseSelection, setOllCaseSelection, getPllCaseSelection, setPllCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js?v=2026120905';
+import { OLL_CASE_IDS, PLL_CASE_IDS } from './trainer-case-ids.js?v=2026120905';
+import { sessionManager } from './session.js?v=2026120905';
+import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js?v=2026120905';
+import { buildRollingBestFlags, buildRollingStatSeries, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js?v=2026120905';
+import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatTimerDisplayTime, getEffectiveTime, getSolvePhaseSplits, normalizePhaseCount, formatDate, formatReadableDate, formatDateTime, parseCustomStatsFilter, parseTimeInputToMs, truncateTimeDisplay } from './utils.js?v=2026120905';
+import { initModal, showSolveDetail, showAverageDetail, showTextDetail, closeModal, closeMoveSessionMenus, customConfirm, customConfirmChoice, customPrompt, getModalSelectionContext, setModalStatNavigator, setModalCloseHandler, setModalStatButtons, armModalGhostClickGuard } from './modal.js?v=2026120905';
+import { applyFtoScramble, applyMegaminxScramble, applyPyraminxScramble, applyScramble, applySquare1Scramble, applySkewbScramble, applyClockScramble, clearCubeDisplay, drawFtoHalfPreview, drawMegaminxFacePreview, drawSquare1, drawClock, initCubeDisplay, updateCubeDisplay, updateLastLayerTopView, updateFtoDisplay, updateMegaminxDisplay, updatePyraminxDisplay, updateSquare1Display, updateSkewbDisplay, updateClockDisplay } from './cube-display.js?v=2026120905';
+import { initGraph, updateGraph, updateGraphData, setLineVisibility, getLineVisibility, applyAction, graphEvents, getGraphLineDefinitions, setGraphViewMode } from './graph.js?v=2026120905';
+import { load, save } from './storage-kv.js?v=2026120905';
+import { connectGoogleDrive, consumeAuthSession, exportBackupToGoogleDrive, getGoogleDriveBackupInfo, hasGoogleDriveSession, importBackupFromGoogleDrive, isGoogleDriveSyncConfigured, restoreGoogleDriveSession, signOutOfGoogleDrive } from './google-drive-sync.js?v=2026120905';
+import { dailyStreakStore, normalizeDailyStreakGoal } from './streaks.js?v=2026120905';
+import { isHardwareTimeEntryMode, isTypingTimeEntryMode, normalizeTimeEntryMode, TIME_ENTRY_MODE_BLUETOOTH, TIME_ENTRY_MODE_STACKMAT, TIME_ENTRY_MODE_TIMER } from './time-entry.js?v=2026120905';
+import { battleManager } from './battle.js?v=2026120905';
+import { CHANGELOG_ENTRIES, LATEST_CHANGELOG_ENTRY_ID } from './changelog.js?v=2026120905';
 
 const IMPORT_MODE_REWRITE = 'rewrite';
 const IMPORT_MODE_MERGE = 'merge';
@@ -34,7 +34,7 @@ const BluetoothTimerState = Object.freeze({
 let _storageModulePromise = null;
 function ensureStorageModule() {
     if (!_storageModulePromise) {
-        _storageModulePromise = import('./storage.js?v=2026120904').catch((error) => {
+        _storageModulePromise = import('./storage.js?v=2026120905').catch((error) => {
             _storageModulePromise = null;
             throw error;
         });
@@ -47,7 +47,7 @@ let _pllCasesModulePromise = null;
 async function ensureTrainerCasesLoaded(trainerId) {
     if (trainerId === 'oll') {
         if (!_ollCasesModulePromise) {
-            _ollCasesModulePromise = import('./oll-cases.js?v=2026120904').catch((error) => {
+            _ollCasesModulePromise = import('./oll-cases.js?v=2026120905').catch((error) => {
                 _ollCasesModulePromise = null;
                 throw error;
             });
@@ -58,7 +58,7 @@ async function ensureTrainerCasesLoaded(trainerId) {
     }
     if (trainerId === 'pll') {
         if (!_pllCasesModulePromise) {
-            _pllCasesModulePromise = import('./pll-cases.js?v=2026120904').catch((error) => {
+            _pllCasesModulePromise = import('./pll-cases.js?v=2026120905').catch((error) => {
                 _pllCasesModulePromise = null;
                 throw error;
             });
@@ -80,7 +80,7 @@ let _bluetoothTimerWired = false;
 async function ensureStackmatInput() {
     if (!_stackmatInput) {
         if (!_stackmatInputPromise) {
-            _stackmatInputPromise = import('./hardware-stackmat.js?v=2026120904')
+            _stackmatInputPromise = import('./hardware-stackmat.js?v=2026120905')
                 .then((mod) => {
                     _stackmatInput = mod.stackmatInput;
                     return _stackmatInput;
@@ -121,7 +121,7 @@ async function ensureStackmatInput() {
 async function ensureBluetoothTimerInput() {
     if (!_bluetoothTimerInput) {
         if (!_bluetoothTimerInputPromise) {
-            _bluetoothTimerInputPromise = import('./hardware-bluetooth-timer.js?v=2026120904')
+            _bluetoothTimerInputPromise = import('./hardware-bluetooth-timer.js?v=2026120905')
                 .then((mod) => {
                     _bluetoothTimerInput = mod.bluetoothTimerInput;
                     return _bluetoothTimerInput;
@@ -189,7 +189,7 @@ let _dailyStreakModalInitOptions = null;
 async function ensureDistributionModule() {
     if (!_distributionModule) {
         if (!_distributionModulePromise) {
-            _distributionModulePromise = import('./distribution.js?v=2026120904')
+            _distributionModulePromise = import('./distribution.js?v=2026120905')
                 .then((mod) => {
                     _distributionModule = mod;
                     return mod;
@@ -238,7 +238,7 @@ function showTimeDistributionModal(solves, options) {
 async function ensureDailyStreakModalModule() {
     if (!_dailyStreakModalModule) {
         if (!_dailyStreakModalPromise) {
-            _dailyStreakModalPromise = import('./daily-streak-modal.js?v=2026120904')
+            _dailyStreakModalPromise = import('./daily-streak-modal.js?v=2026120905')
                 .then((mod) => {
                     _dailyStreakModalModule = mod;
                     return mod;
@@ -551,9 +551,26 @@ function deriveSimpleThemeColors(seedColors) {
 }
 
 let _swUpdateToastWorker = null;
+let _swUpdateReloadPending = false;
+
+function syncServiceWorkerUpdateToastPlacement() {
+    const toast = document.getElementById('sw-update-toast');
+    if (!toast) return;
+
+    const panel = mobileViewportQuery.matches && document.body.dataset.mobilePanel === 'timer'
+        ? document.getElementById('right-panel')
+        : null;
+    const parent = panel || document.body;
+    if (toast.parentElement === parent) return;
+    if (panel) {
+        panel.prepend(toast);
+    } else {
+        document.body.appendChild(toast);
+    }
+}
 
 function showServiceWorkerUpdateToast(registration = null, targetWorker = null) {
-    if (typeof document === 'undefined') return;
+    if (typeof document === 'undefined' || _swUpdateReloadPending) return;
     const workerKey = targetWorker || registration?.waiting || navigator.serviceWorker?.controller || 'controllerchange';
     if (_swUpdateToastWorker === workerKey) return;
     _swUpdateToastWorker = workerKey;
@@ -576,21 +593,53 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
     reloadBtn.type = 'button';
     reloadBtn.className = 'sw-update-toast-reload';
     reloadBtn.textContent = 'Reload';
-    reloadBtn.addEventListener('click', () => {
+    reloadBtn.addEventListener('click', async () => {
+        if (reloadBtn.disabled) return;
+        _swUpdateReloadPending = true;
         reloadBtn.disabled = true;
-        let reloaded = false;
-        const reloadOnce = () => {
-            if (reloaded) return;
-            reloaded = true;
+        reloadBtn.textContent = 'Saving...';
+        const waitForPendingSaves = () => Promise.all([
+            sessionManager.waitForPendingSolvePersistence(),
+            settings.waitForPendingSessionSettingsPersistence(),
+        ]);
+
+        try {
+            await waitForPendingSaves();
+            reloadBtn.textContent = 'Reloading...';
+
+            const waitingWorker = registration?.waiting;
+            if (waitingWorker) {
+                await new Promise((resolve, reject) => {
+                    let timeoutId;
+                    const cleanup = () => {
+                        window.clearTimeout(timeoutId);
+                        navigator.serviceWorker.removeEventListener('controllerchange', finish);
+                    };
+                    const finish = () => {
+                        cleanup();
+                        resolve();
+                    };
+                    navigator.serviceWorker.addEventListener('controllerchange', finish, { once: true });
+                    timeoutId = window.setTimeout(finish, 1500);
+                    try {
+                        waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+                    } catch (error) {
+                        cleanup();
+                        reject(error);
+                    }
+                });
+            }
+
+            // Changes can also be queued while the new worker is activating.
+            await waitForPendingSaves();
             window.location.reload();
-        };
-        if (registration?.waiting) {
-            navigator.serviceWorker?.addEventListener('controllerchange', reloadOnce, { once: true });
-            registration.waiting.postMessage({ type: 'SKIP_WAITING' });
-            window.setTimeout(reloadOnce, 1500);
-            return;
+        } catch (error) {
+            _swUpdateReloadPending = false;
+            console.warn('Unable to finish saving before update reload:', error);
+            label.textContent = 'Reload failed. Try again.';
+            reloadBtn.textContent = 'Reload';
+            reloadBtn.disabled = false;
         }
-        reloadOnce();
     });
 
     const dismissBtn = document.createElement('button');
@@ -600,11 +649,16 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
     dismissBtn.textContent = '✕';
     dismissBtn.addEventListener('click', () => {
         toast.classList.remove('visible');
-        window.setTimeout(() => toast.remove(), 220);
+        window.setTimeout(() => {
+            toast.remove();
+            scheduleViewportLayoutSync();
+        }, 220);
     });
 
     toast.append(label, reloadBtn, dismissBtn);
     document.body.appendChild(toast);
+    syncServiceWorkerUpdateToastPlacement();
+    scheduleViewportLayoutSync();
     window.requestAnimationFrame(() => toast.classList.add('visible'));
 }
 
@@ -615,7 +669,7 @@ async function registerServiceWorker() {
     const hadController = Boolean(navigator.serviceWorker.controller);
 
     try {
-        const serviceWorkerUrl = new URL('../sw.js?v=2026120904', import.meta.url);
+        const serviceWorkerUrl = new URL('../sw.js?v=2026120905', import.meta.url);
         const registration = await navigator.serviceWorker.register(serviceWorkerUrl);
 
         if (hadController && registration.waiting) {
@@ -5403,6 +5457,7 @@ function setActiveMobilePanel(panel) {
     }
 
     document.body.dataset.mobilePanel = panel;
+    syncServiceWorkerUpdateToastPlacement();
     syncSessionInfoPlacement();
     document.querySelectorAll('.mobile-panel-tab').forEach((btn) => {
         btn.classList.toggle('active', btn.dataset.mobilePanel === panel);
@@ -5444,6 +5499,7 @@ function syncMobilePanelState() {
             closeManualTimeEntry({ restoreQuickActions: false });
         }
         delete document.body.dataset.mobilePanel;
+        syncServiceWorkerUpdateToastPlacement();
         syncSessionInfoPlacement();
         document.querySelectorAll('.mobile-panel-tab').forEach((btn) => btn.classList.remove('active'));
         hideMobileScrambleActions();
@@ -7093,7 +7149,9 @@ async function init() {
             document.getElementById('scramble-bar'),
         ],
     );
-    timer.setStartGuard(() => battleManager.getStartBlockReason());
+    timer.setStartGuard(() => _swUpdateReloadPending
+        ? 'Reloading for an update.'
+        : battleManager.getStartBlockReason());
     initGraph(document.getElementById('graph-canvas'));
     syncScrambleTypeMenus();
     initBattleControls();

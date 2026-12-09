@@ -22,7 +22,7 @@
   <!-- <meta name="battle-server-url" content="http://localhost:8081/battle"> -->
   <title>UkraTimer</title>
 
-  <link rel="manifest" href="manifest.webmanifest?v=2026120904">
+  <link rel="manifest" href="manifest.webmanifest?v=2026120905">
   <link rel="apple-touch-icon" href="resources/pwa-icon-180.png">
 
   <!-- Fonts (only critical above-the-fold Latin subsets; unversioned to match fonts.css and SW cache) -->
@@ -31,7 +31,7 @@
   <link rel="preload"
     href="resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2"
     as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="css/fonts.css?v=2026120904">
+  <link rel="stylesheet" href="css/fonts.css?v=2026120905">
 
   <!-- Favicon -->
   <link rel="icon" href="resources/pwa-icon.svg" type="image/svg+xml">
@@ -64,7 +64,7 @@
       } catch (_e) {}
       if (!hasCached && workerTypes.has(type)) {
         try {
-          const worker = new Worker('js/scramblers/scramble-worker.js?v=2026120904');
+          const worker = new Worker('js/scramblers/scramble-worker.js?v=2026120905');
           const clearFailedBootWorker = () => {
             if (window.__ukraScrambleWorker === worker) {
               delete window.__ukraScrambleWorker;
@@ -81,7 +81,7 @@
   </script>
 
   <!-- Critical entry module preload -->
-  <link rel="modulepreload" href="js/app.js?v=2026120904">
+  <link rel="modulepreload" href="js/app.js?v=2026120905">
 
   <!-- Prevent flash of hidden overlays while non-critical modal/settings CSS loads asynchronously -->
   <style>
@@ -96,20 +96,20 @@
   </style>
 
   <!-- Styles -->
-  <link rel="stylesheet" href="css/variables.css?v=2026120904">
-  <link rel="stylesheet" href="css/base.css?v=2026120904">
-  <link rel="stylesheet" href="css/layout.css?v=2026120904">
-  <link rel="stylesheet" href="css/scramble.css?v=2026120904">
-  <link rel="stylesheet" href="css/timer.css?v=2026120904">
-  <link rel="stylesheet" href="css/stats.css?v=2026120904">
-  <link rel="stylesheet" href="css/cube.css?v=2026120904">
-  <link rel="stylesheet" href="css/graph.css?v=2026120904">
-  <link rel="stylesheet" href="css/battle.css?v=2026120904">
-  <link rel="preload" href="css/modal.css?v=2026120904" as="style" onload="this.onload=null;this.rel='stylesheet'">
-  <link rel="preload" href="css/settings.css?v=2026120904" as="style" onload="this.onload=null;this.rel='stylesheet'">
+  <link rel="stylesheet" href="css/variables.css?v=2026120905">
+  <link rel="stylesheet" href="css/base.css?v=2026120905">
+  <link rel="stylesheet" href="css/layout.css?v=2026120905">
+  <link rel="stylesheet" href="css/scramble.css?v=2026120905">
+  <link rel="stylesheet" href="css/timer.css?v=2026120905">
+  <link rel="stylesheet" href="css/stats.css?v=2026120905">
+  <link rel="stylesheet" href="css/cube.css?v=2026120905">
+  <link rel="stylesheet" href="css/graph.css?v=2026120905">
+  <link rel="stylesheet" href="css/battle.css?v=2026120905">
+  <link rel="preload" href="css/modal.css?v=2026120905" as="style" onload="this.onload=null;this.rel='stylesheet'">
+  <link rel="preload" href="css/settings.css?v=2026120905" as="style" onload="this.onload=null;this.rel='stylesheet'">
   <noscript>
-    <link rel="stylesheet" href="css/modal.css?v=2026120904">
-    <link rel="stylesheet" href="css/settings.css?v=2026120904">
+    <link rel="stylesheet" href="css/modal.css?v=2026120905">
+    <link rel="stylesheet" href="css/settings.css?v=2026120905">
   </noscript>
 </head>
 
@@ -2047,7 +2047,7 @@
   </script>
 
   <!-- App Script -->
-  <script type="module" src="js/app.js?v=2026120904" fetchpriority="high"></script>
+  <script type="module" src="js/app.js?v=2026120905" fetchpriority="high"></script>
 </body>
 
 </html>

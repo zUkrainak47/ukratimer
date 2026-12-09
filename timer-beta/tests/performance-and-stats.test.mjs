@@ -1007,7 +1007,7 @@ test('SessionManager detects multi-tab revision jump during addSolve/togglePenal
 
     try {
         const sessionMod = await import(`../js/session.js?multiTabRevTest=${Date.now()}`);
-        const dbMod = await import('../js/db.js?v=2026120904');
+        const dbMod = await import('../js/db.js?v=2026120905');
         const sm = sessionMod.sessionManager;
         await sm.init();
 
@@ -1241,7 +1241,7 @@ test('SessionManager.setActiveSession, ensureSessionSolvesLoaded, and deleteSess
 
     try {
         const sessionMod = await import(`../js/session.js?lifecycleRaceTest=${Date.now()}`);
-        const dbMod = await import('../js/db.js?v=2026120904');
+        const dbMod = await import('../js/db.js?v=2026120905');
         const sm = sessionMod.sessionManager;
         await sm.init();
 
@@ -1557,8 +1557,8 @@ test('commitBulkSessionChanges skips deleted sessions without orphaned solveChun
 
     try {
         const sessionMod = await import(`../js/session.js?bulkAndSwitchTest=${Date.now()}`);
-        const settingsMod = await import('../js/settings.js?v=2026120904');
-        const dbMod = await import('../js/db.js?v=2026120904');
+        const settingsMod = await import('../js/settings.js?v=2026120905');
+        const dbMod = await import('../js/db.js?v=2026120905');
         const sm = sessionMod.sessionManager;
         await sm.init();
 

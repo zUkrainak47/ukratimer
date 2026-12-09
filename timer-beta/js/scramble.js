@@ -1,12 +1,12 @@
-import { load, save } from './storage-kv.js?v=2026120904';
+import { load, save } from './storage-kv.js?v=2026120905';
 import {
     OLL_CASE_IDS,
     PLL_CASE_IDS,
     sanitizeOllCaseSelection,
     sanitizePllCaseSelection,
-} from './trainer-case-ids.js?v=2026120904';
+} from './trainer-case-ids.js?v=2026120905';
 
-const ASSET_VERSION = '2026120904';
+const ASSET_VERSION = '2026120905';
 const SCRAMBLE_WORKER_URL = new URL(`./scramblers/scramble-worker.js?v=${ASSET_VERSION}`, import.meta.url);
 const HEAVY_WORKER_SCRAMBLE_TYPES = new Set(['444', 'fto']);
 const BACKGROUND_444_PRECACHE_DELAY_MS = 3500;
