@@ -410,21 +410,30 @@ async function createWorkerScrambleBatch(type, count, { signal = null, onProgres
 
 async function loadSubsetScramblers() {
     if (!_subsetScramblersPromise) {
-        _subsetScramblersPromise = import(`./subset-scramblers.js?v=${ASSET_VERSION}`);
+        _subsetScramblersPromise = import(`./subset-scramblers.js?v=${ASSET_VERSION}`).catch((error) => {
+            _subsetScramblersPromise = null;
+            throw error;
+        });
     }
     return _subsetScramblersPromise;
 }
 
 async function loadOllCasesModule() {
     if (!_ollCasesPromise) {
-        _ollCasesPromise = import(`./oll-cases.js?v=${ASSET_VERSION}`);
+        _ollCasesPromise = import(`./oll-cases.js?v=${ASSET_VERSION}`).catch((error) => {
+            _ollCasesPromise = null;
+            throw error;
+        });
     }
     return _ollCasesPromise;
 }
 
 async function loadPllCasesModule() {
     if (!_pllCasesPromise) {
-        _pllCasesPromise = import(`./pll-cases.js?v=${ASSET_VERSION}`);
+        _pllCasesPromise = import(`./pll-cases.js?v=${ASSET_VERSION}`).catch((error) => {
+            _pllCasesPromise = null;
+            throw error;
+        });
     }
     return _pllCasesPromise;
 }
@@ -930,25 +939,6 @@ export function preloadScrambleEngines(type = _scrambleType) {
 
     scheduleBackground444PreCache();
     return Promise.resolve();
-}
-
-export function needsCubingWarmup() {
-    return false;
-}
-
-export async function runCubingWarmup(onProgress = null) {
-    const snapshot = {
-        status: 'complete',
-        currentType: null,
-        total: 0,
-        remainingTypes: [],
-        completed: 0,
-        isComplete: true,
-    };
-    if (typeof onProgress === 'function') {
-        onProgress(snapshot);
-    }
-    return snapshot;
 }
 
 function bootstrapInitialScrambleFromCache() {

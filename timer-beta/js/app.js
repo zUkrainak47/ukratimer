@@ -1,5 +1,5 @@
 import { timer, State as TimerState } from './timer.js?v=2026120904';
-import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getOllCaseSelection, setOllCaseSelection, getPllCaseSelection, setPllCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines, needsCubingWarmup, runCubingWarmup } from './scramble.js?v=2026120904';
+import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getOllCaseSelection, setOllCaseSelection, getPllCaseSelection, setPllCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js?v=2026120904';
 import { OLL_CASE_IDS, PLL_CASE_IDS } from './trainer-case-ids.js?v=2026120904';
 import { sessionManager } from './session.js?v=2026120904';
 import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js?v=2026120904';
@@ -34,7 +34,10 @@ const BluetoothTimerState = Object.freeze({
 let _storageModulePromise = null;
 function ensureStorageModule() {
     if (!_storageModulePromise) {
-        _storageModulePromise = import('./storage.js?v=2026120904');
+        _storageModulePromise = import('./storage.js?v=2026120904').catch((error) => {
+            _storageModulePromise = null;
+            throw error;
+        });
     }
     return _storageModulePromise;
 }
@@ -44,7 +47,10 @@ let _pllCasesModulePromise = null;
 async function ensureTrainerCasesLoaded(trainerId) {
     if (trainerId === 'oll') {
         if (!_ollCasesModulePromise) {
-            _ollCasesModulePromise = import('./oll-cases.js?v=2026120904');
+            _ollCasesModulePromise = import('./oll-cases.js?v=2026120904').catch((error) => {
+                _ollCasesModulePromise = null;
+                throw error;
+            });
         }
         const mod = await _ollCasesModulePromise;
         CASE_TRAINER_CONFIGS.oll.cases = mod.OLL_CASES;
@@ -52,7 +58,10 @@ async function ensureTrainerCasesLoaded(trainerId) {
     }
     if (trainerId === 'pll') {
         if (!_pllCasesModulePromise) {
-            _pllCasesModulePromise = import('./pll-cases.js?v=2026120904');
+            _pllCasesModulePromise = import('./pll-cases.js?v=2026120904').catch((error) => {
+                _pllCasesModulePromise = null;
+                throw error;
+            });
         }
         const mod = await _pllCasesModulePromise;
         CASE_TRAINER_CONFIGS.pll.cases = mod.PLL_CASES;
@@ -71,10 +80,15 @@ let _bluetoothTimerWired = false;
 async function ensureStackmatInput() {
     if (!_stackmatInput) {
         if (!_stackmatInputPromise) {
-            _stackmatInputPromise = import('./hardware-stackmat.js?v=2026120904').then((mod) => {
-                _stackmatInput = mod.stackmatInput;
-                return _stackmatInput;
-            });
+            _stackmatInputPromise = import('./hardware-stackmat.js?v=2026120904')
+                .then((mod) => {
+                    _stackmatInput = mod.stackmatInput;
+                    return _stackmatInput;
+                })
+                .catch((error) => {
+                    _stackmatInputPromise = null;
+                    throw error;
+                });
         }
         await _stackmatInputPromise;
     }
@@ -107,10 +121,15 @@ async function ensureStackmatInput() {
 async function ensureBluetoothTimerInput() {
     if (!_bluetoothTimerInput) {
         if (!_bluetoothTimerInputPromise) {
-            _bluetoothTimerInputPromise = import('./hardware-bluetooth-timer.js?v=2026120904').then((mod) => {
-                _bluetoothTimerInput = mod.bluetoothTimerInput;
-                return _bluetoothTimerInput;
-            });
+            _bluetoothTimerInputPromise = import('./hardware-bluetooth-timer.js?v=2026120904')
+                .then((mod) => {
+                    _bluetoothTimerInput = mod.bluetoothTimerInput;
+                    return _bluetoothTimerInput;
+                })
+                .catch((error) => {
+                    _bluetoothTimerInputPromise = null;
+                    throw error;
+                });
         }
         await _bluetoothTimerInputPromise;
     }
@@ -170,10 +189,15 @@ let _dailyStreakModalInitOptions = null;
 async function ensureDistributionModule() {
     if (!_distributionModule) {
         if (!_distributionModulePromise) {
-            _distributionModulePromise = import('./distribution.js?v=2026120904').then((mod) => {
-                _distributionModule = mod;
-                return mod;
-            });
+            _distributionModulePromise = import('./distribution.js?v=2026120904')
+                .then((mod) => {
+                    _distributionModule = mod;
+                    return mod;
+                })
+                .catch((error) => {
+                    _distributionModulePromise = null;
+                    throw error;
+                });
         }
         await _distributionModulePromise;
     }
@@ -201,16 +225,28 @@ function refreshTimeDistributionTheme() {
 }
 
 function showTimeDistributionModal(solves, options) {
-    void ensureDistributionModule().then((mod) => mod.showTimeDistributionModal(solves, options));
+    void ensureDistributionModule()
+        .then((mod) => {
+            if (document.body.classList.contains('solving')) return;
+            mod.showTimeDistributionModal(solves, options);
+        })
+        .catch((error) => {
+            console.warn('Unable to load time distribution modal:', error);
+        });
 }
 
 async function ensureDailyStreakModalModule() {
     if (!_dailyStreakModalModule) {
         if (!_dailyStreakModalPromise) {
-            _dailyStreakModalPromise = import('./daily-streak-modal.js?v=2026120904').then((mod) => {
-                _dailyStreakModalModule = mod;
-                return mod;
-            });
+            _dailyStreakModalPromise = import('./daily-streak-modal.js?v=2026120904')
+                .then((mod) => {
+                    _dailyStreakModalModule = mod;
+                    return mod;
+                })
+                .catch((error) => {
+                    _dailyStreakModalPromise = null;
+                    throw error;
+                });
         }
         await _dailyStreakModalPromise;
     }
@@ -234,7 +270,14 @@ function refreshDailyStreakModal() {
 }
 
 function showDailyStreakModal() {
-    void ensureDailyStreakModalModule().then((mod) => mod.showDailyStreakModal());
+    void ensureDailyStreakModalModule()
+        .then((mod) => {
+            if (document.body.classList.contains('solving')) return;
+            mod.showDailyStreakModal();
+        })
+        .catch((error) => {
+            console.warn('Unable to load daily streak modal:', error);
+        });
 }
 
 let currentScramble = '';
@@ -242,7 +285,6 @@ let scrambleUiRequestId = 0;
 let currentSortCol = null;
 let currentSortDir = null; // 'asc' or 'desc'
 let scrambleCopyTimeout = null;
-let cubingWarmupHideTimeout = null;
 
 // Search and selection state
 let isSearchActive = false;
@@ -533,10 +575,20 @@ function showServiceWorkerUpdateToast(registration = null) {
     reloadBtn.className = 'sw-update-toast-reload';
     reloadBtn.textContent = 'Reload';
     reloadBtn.addEventListener('click', () => {
+        reloadBtn.disabled = true;
+        let reloaded = false;
+        const reloadOnce = () => {
+            if (reloaded) return;
+            reloaded = true;
+            window.location.reload();
+        };
         if (registration?.waiting) {
+            navigator.serviceWorker?.addEventListener('controllerchange', reloadOnce, { once: true });
             registration.waiting.postMessage({ type: 'SKIP_WAITING' });
+            window.setTimeout(reloadOnce, 1500);
+            return;
         }
-        window.location.reload();
+        reloadOnce();
     });
 
     const dismissBtn = document.createElement('button');
@@ -6837,9 +6889,10 @@ function initTrainerCasesModal() {
         if (!(await confirmTrainerCasesModalClose())) return;
         trainerCasesReturnFocusEl = null;
         closeTrainerCasesModal({ preserveHistoryState: true });
-        setModalCloseHandler(() => {
+        setModalCloseHandler(async () => {
             trainerStatsScope = returnContext.scope;
-            openTrainerCasesModal(returnContext.trainerId, returnContext.returnFocusEl, {
+            await openTrainerCasesModal(returnContext.trainerId, returnContext.returnFocusEl, {
+                initialTab: 'stats',
                 preserveHistoryState: true,
             });
             trainerStatsSelectedCaseId = returnContext.caseId;
@@ -7051,7 +7104,7 @@ async function init() {
         scheduleAutoExportEvery100Solves();
     });
     sessionManager.on('solveUpdated', (solve, updateInfo = {}) => {
-        dailyStreakStore.upsertSolve(solve);
+        dailyStreakStore.updateSolve(solve);
         if (updateInfo.affectsStats !== false) {
             rebuildStatsCache();
         }
@@ -10576,95 +10629,6 @@ function clearNewBestAlert() {
 
 function clearPenaltyShortcutAlert() {
     clearPopup('penaltyShortcut');
-}
-
-function setCubingWarmupAlert(text, { isSuccess = false, isError = false, autoHideMs = 0 } = {}) {
-    const alertEl = document.getElementById('cubing-warmup-alert');
-    if (!alertEl) return;
-
-    if (cubingWarmupHideTimeout) {
-        clearTimeout(cubingWarmupHideTimeout);
-        cubingWarmupHideTimeout = null;
-    }
-
-    alertEl.classList.toggle('timer-popup-success', isSuccess);
-    alertEl.classList.toggle('timer-popup-danger', isError);
-
-    if (!text) {
-        alertEl.classList.remove('visible');
-        syncTimerPopupStacking();
-        alertEl.textContent = '';
-        alertEl.classList.remove('timer-popup-success', 'timer-popup-danger');
-        return;
-    }
-
-    alertEl.textContent = text;
-    alertEl.classList.add('visible');
-    syncTimerPopupStacking();
-
-    if (autoHideMs > 0) {
-        cubingWarmupHideTimeout = setTimeout(() => {
-            alertEl.classList.remove('visible');
-            syncTimerPopupStacking();
-            cubingWarmupHideTimeout = setTimeout(() => {
-                if (!alertEl.classList.contains('visible')) {
-                    alertEl.textContent = '';
-                    alertEl.classList.remove('timer-popup-success', 'timer-popup-danger');
-                }
-                cubingWarmupHideTimeout = null;
-            }, 220);
-        }, autoHideMs);
-    }
-}
-
-function formatCubingWarmupProgress(snapshot) {
-    if (snapshot.status === 'complete') {
-        return 'Offline scramblers ready';
-    }
-
-    if (snapshot.status === 'failed') {
-        return 'Offline scramble setup paused';
-    }
-
-    const typeMeta = snapshot.currentType
-        ? SCRAMBLE_TYPE_OPTIONS.find((option) => option.id === snapshot.currentType)
-        : null;
-    const completed = Math.max(0, Math.min(snapshot.total, snapshot.completed));
-
-    if (typeMeta) {
-        return `Caching offline scramblers ${completed}/${snapshot.total}: ${typeMeta.menuLabel}`;
-    }
-
-    return `Caching offline scramblers ${completed}/${snapshot.total}`;
-}
-
-function startCubingWarmupIfNeeded() {
-    if (!needsCubingWarmup()) {
-        setCubingWarmupAlert('');
-        return;
-    }
-
-    const totalCubingTypes = SCRAMBLE_TYPE_OPTIONS.filter((option) => option.generator === 'cubing').length;
-    setCubingWarmupAlert(formatCubingWarmupProgress({
-        status: 'starting',
-        completed: 0,
-        total: totalCubingTypes,
-        currentType: null,
-    }));
-
-    void runCubingWarmup((snapshot) => {
-        if (snapshot.status === 'complete') {
-            setCubingWarmupAlert(formatCubingWarmupProgress(snapshot), { isSuccess: true, autoHideMs: 1800 });
-            return;
-        }
-
-        if (snapshot.status === 'failed') {
-            setCubingWarmupAlert(formatCubingWarmupProgress(snapshot), { isError: true, autoHideMs: 2600 });
-            return;
-        }
-
-        setCubingWarmupAlert(formatCubingWarmupProgress(snapshot));
-    });
 }
 
 function clearPopup(kind) {

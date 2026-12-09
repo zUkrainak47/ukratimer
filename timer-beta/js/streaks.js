@@ -186,8 +186,42 @@ export class DailyStreakStore {
         this._dayEntriesLoaded = false;
         this._hydratePromise = null;
         this._initPromise = null;
-        this._mutationSeq = 0;
+        this._inFlightRecorders = new Set();
+        this._preInitMutations = [];
         this._persistTimer = 0;
+    }
+
+    _recordMutation(mutation) {
+        if (!this._dayEntriesLoaded && !this._solvesHydrated) {
+            this._preInitMutations.push(mutation);
+        }
+        this._inFlightRecorders.forEach((log) => {
+            log.push(mutation);
+        });
+    }
+
+    _replayMutations(mutations) {
+        for (let i = 0; i < mutations.length; i += 1) {
+            const mutation = mutations[i];
+            if (mutation.type === 'upsert') {
+                this._upsertSolveInternal(mutation.solve);
+            } else if (mutation.type === 'update') {
+                this._updateExistingSolveInternal(mutation.solve);
+            } else if (mutation.type === 'move') {
+                this._updateMovedSolvesInternal(mutation.solves);
+            } else if (mutation.type === 'delete') {
+                for (let j = 0; j < mutation.solveIds.length; j += 1) {
+                    const solveId = mutation.solveIds[j];
+                    if (!solveId) continue;
+                    const prevDayKey = this._solveDayKeys.get(solveId);
+                    if (prevDayKey) {
+                        decrementDayCount(this._dayCounts, prevDayKey);
+                        this._solveDayKeys.delete(solveId);
+                    }
+                    this._solves.delete(solveId);
+                }
+            }
+        }
     }
 
     _schedulePersistDayCounts() {
@@ -209,32 +243,37 @@ export class DailyStreakStore {
             if (!force) return this;
         }
 
-        const startMutationSeq = this._mutationSeq;
+        const replayLog = force ? [] : this._preInitMutations.slice();
+        this._inFlightRecorders.add(replayLog);
+
         this._initPromise = db.getSolveDayEntries()
             .then((entries) => {
+                this._inFlightRecorders.delete(replayLog);
                 // Only overwrite if no concurrent full hydration completed with newer data
                 if (!this._solvesHydrated || force) {
-                    this.replaceDayEntries(entries);
-                }
-                this._dayEntriesLoaded = true;
-                // If mutations happened while reading IDB, schedule a quiet follow-up reconcile
-                if (this._mutationSeq !== startMutationSeq) {
-                    this._dayEntriesLoaded = false;
+                    this.replaceDayEntries(entries, { persist: false });
+                    this._replayMutations(replayLog);
+                    saveCachedDayCounts(this._dayCounts);
+                } else {
+                    this._dayEntriesLoaded = true;
+                    this._preInitMutations.length = 0;
                 }
                 return this;
             })
             .finally(() => {
+                this._inFlightRecorders.delete(replayLog);
                 this._initPromise = null;
             });
         return this._initPromise;
     }
 
-    replaceDayEntries(entries) {
+    replaceDayEntries(entries, { persist = true } = {}) {
         this._solves.clear();
         this._solveDayKeys.clear();
         this._dayCounts.clear();
         this._solvesHydrated = false;
         this._dayEntriesLoaded = true;
+        this._preInitMutations.length = 0;
 
         if (Array.isArray(entries)) {
             for (let i = 0; i < entries.length; i += 1) {
@@ -246,15 +285,16 @@ export class DailyStreakStore {
             }
         }
 
-        saveCachedDayCounts(this._dayCounts);
+        if (persist) saveCachedDayCounts(this._dayCounts);
     }
 
-    replaceAll(solves) {
+    replaceAll(solves, { persist = true } = {}) {
         this._solves.clear();
         this._solveDayKeys.clear();
         this._dayCounts.clear();
         this._solvesHydrated = true;
         this._dayEntriesLoaded = true;
+        this._preInitMutations.length = 0;
 
         if (Array.isArray(solves)) {
             for (let i = 0; i < solves.length; i += 1) {
@@ -262,7 +302,7 @@ export class DailyStreakStore {
             }
         }
 
-        saveCachedDayCounts(this._dayCounts);
+        if (persist) saveCachedDayCounts(this._dayCounts);
     }
 
     async ensureSolvesHydrated({ force = false } = {}) {
@@ -272,12 +312,19 @@ export class DailyStreakStore {
             if (!force) return this;
         }
 
+        const replayLog = force ? [] : this._preInitMutations.slice();
+        this._inFlightRecorders.add(replayLog);
+
         this._hydratePromise = db.getAllData()
             .then(({ solves }) => {
-                this.replaceAll(solves);
+                this._inFlightRecorders.delete(replayLog);
+                this.replaceAll(solves, { persist: false });
+                this._replayMutations(replayLog);
+                saveCachedDayCounts(this._dayCounts);
                 return this;
             })
             .finally(() => {
+                this._inFlightRecorders.delete(replayLog);
                 this._hydratePromise = null;
             });
         return this._hydratePromise;
@@ -303,16 +350,21 @@ export class DailyStreakStore {
         }
     }
 
-    upsertSolve(solve) {
+    _updateExistingSolveInternal(solve) {
         if (!solve?.id) return;
-        this._mutationSeq += 1;
-        this._upsertSolveInternal(solve);
-        this._schedulePersistDayCounts();
+        // Updating penalty/comment on an existing solve never changes its timestamp;
+        // avoid double-counting in _dayCounts when _solveDayKeys is not yet hydrated.
+        if (this._dayEntriesLoaded || this._solveDayKeys.has(solve.id)) {
+            this._upsertSolveInternal(solve);
+            return;
+        }
+        if (this._solvesHydrated) {
+            const storedSolve = cloneSolve(solve);
+            this._solves.set(storedSolve.id, storedSolve);
+        }
     }
 
-    updateMovedSolves(solves) {
-        // Moving solves between sessions never changes timestamps or daily counts;
-        // only update cached solve copies if full solve hydration is active.
+    _updateMovedSolvesInternal(solves) {
         if (!this._solvesHydrated || !Array.isArray(solves) || solves.length === 0) return;
         for (let i = 0; i < solves.length; i += 1) {
             const solve = solves[i];
@@ -324,14 +376,39 @@ export class DailyStreakStore {
         }
     }
 
+    upsertSolve(solve) {
+        if (!solve?.id) return;
+        const copy = cloneSolve(solve);
+        this._recordMutation({ type: 'upsert', solve: copy });
+        this._upsertSolveInternal(copy);
+        this._schedulePersistDayCounts();
+    }
+
+    updateSolve(solve) {
+        if (!solve?.id) return;
+        const copy = cloneSolve(solve);
+        this._recordMutation({ type: 'update', solve: copy });
+        this._updateExistingSolveInternal(copy);
+    }
+
+    updateMovedSolves(solves) {
+        // Moving solves between sessions never changes timestamps or daily counts;
+        // only update cached solve copies if full solve hydration is active.
+        if (!Array.isArray(solves) || solves.length === 0) return;
+        const copies = solves.map((solve) => (solve?.id ? { id: solve.id, sessionId: solve.sessionId } : null)).filter(Boolean);
+        if (copies.length === 0) return;
+        this._recordMutation({ type: 'move', solves: copies });
+        this._updateMovedSolvesInternal(copies);
+    }
+
     deleteSolve(solveIdOrIds) {
-        const solveIds = Array.isArray(solveIdOrIds) ? solveIdOrIds : [solveIdOrIds];
+        const solveIds = (Array.isArray(solveIdOrIds) ? solveIdOrIds : [solveIdOrIds]).filter(Boolean);
+        if (solveIds.length === 0) return;
         let unknownDeleted = false;
-        this._mutationSeq += 1;
+        this._recordMutation({ type: 'delete', solveIds: solveIds.slice() });
 
         for (let i = 0; i < solveIds.length; i += 1) {
             const solveId = solveIds[i];
-            if (!solveId) continue;
             const prevDayKey = this._solveDayKeys.get(solveId);
             if (prevDayKey) {
                 decrementDayCount(this._dayCounts, prevDayKey);
@@ -344,6 +421,8 @@ export class DailyStreakStore {
 
         if (unknownDeleted) {
             this._dayEntriesLoaded = false;
+            void this.init().catch(() => {});
+            return;
         }
         this._schedulePersistDayCounts();
     }

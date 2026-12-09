@@ -18,13 +18,27 @@ function getLegacyScrambleTypeFallback() {
     return sanitizeSessionScrambleType(load(LEGACY_SCRAMBLE_TYPE_STORAGE_KEY, DEFAULT_SCRAMBLE_TYPE));
 }
 
+function normalizeSolveTimestamp(solve) {
+    const ts = Number(solve?.timestamp);
+    return Number.isFinite(ts) ? ts : 0;
+}
+
+function compareSolvesByTimestamp(a, b) {
+    const timeDiff = normalizeSolveTimestamp(a) - normalizeSolveTimestamp(b);
+    if (timeDiff !== 0) return timeDiff;
+    const idA = typeof a?.id === 'string' ? a.id : '';
+    const idB = typeof b?.id === 'string' ? b.id : '';
+    if (idA === idB) return 0;
+    return idA < idB ? -1 : 1;
+}
+
 function findSolveInsertIndex(solves, solve) {
     let low = 0;
     let high = solves.length;
 
     while (low < high) {
         const mid = Math.floor((low + high) / 2);
-        if ((solves[mid]?.timestamp ?? 0) <= (solve?.timestamp ?? 0)) {
+        if (compareSolvesByTimestamp(solves[mid], solve) <= 0) {
             low = mid + 1;
         } else {
             high = mid;
@@ -60,24 +74,28 @@ function rebuildSolveIndexes(session) {
 function computeSessionTimestampMeta(solves) {
     let allNonNegative = true;
     let isSorted = true;
-    let prev = -Infinity;
+    let prevTs = -Infinity;
+    let prevId = '';
     for (let i = 0; i < solves.length; i += 1) {
-        const ts = solves[i]?.timestamp;
+        const solve = solves[i];
+        const ts = solve?.timestamp;
         if (!(ts >= 0)) {
             allNonNegative = false;
             isSorted = false;
             break;
         }
-        if (ts < prev) {
+        const id = typeof solve?.id === 'string' ? solve.id : '';
+        if (ts < prevTs || (ts === prevTs && id < prevId)) {
             isSorted = false;
         } else {
-            prev = ts;
+            prevTs = ts;
+            prevId = id;
         }
     }
     return { allNonNegative, isSorted };
 }
 
-function setSessionSolves(session, solves, solvesLoaded = true) {
+function setSessionSolves(session, solves, solvesLoaded = true, { storageChunksCanonical = undefined } = {}) {
     if (!session) return;
     session.solves = Array.isArray(solves) ? solves : [];
     session.solveCount = session.solves.length;
@@ -85,6 +103,9 @@ function setSessionSolves(session, solves, solvesLoaded = true) {
     const meta = computeSessionTimestampMeta(session.solves);
     session.allTimestampsNonNegative = meta.allNonNegative;
     session.isSortedByTimestamp = meta.isSorted;
+    if (typeof storageChunksCanonical === 'boolean') {
+        session.storageChunksCanonical = storageChunksCanonical;
+    }
     invalidateSolveIndexes(session);
 }
 
@@ -94,10 +115,12 @@ function indexSessionSolve(session, solve, index = null) {
     if (!(solve.timestamp >= 0)) {
         session.allTimestampsNonNegative = false;
         session.isSortedByTimestamp = false;
+        session.storageChunksCanonical = false;
     } else if (session.isSortedByTimestamp && session.solves.length >= 2) {
-        const prevTs = session.solves[session.solves.length - 2]?.timestamp;
-        if (solve.timestamp < prevTs) {
+        const prevSolve = session.solves[session.solves.length - 2];
+        if (compareSolvesByTimestamp(prevSolve, solve) > 0) {
             session.isSortedByTimestamp = false;
+            session.storageChunksCanonical = false;
         }
     }
     if (session.solveById instanceof Map && session.solveIndexById instanceof Map) {
@@ -168,7 +191,7 @@ function mergeSolvesByTimestampFast(left, right) {
     }
 
     // Fast pure-append path when all moved solves are >= last target solve
-    if ((left[leftLen - 1]?.timestamp ?? 0) <= (right[0]?.timestamp ?? 0)) {
+    if (compareSolvesByTimestamp(left[leftLen - 1], right[0]) <= 0) {
         const merged = new Array(leftLen + rightLen);
         for (let i = 0; i < leftLen; i += 1) merged[i] = left[i];
         for (let j = 0; j < rightLen; j += 1) merged[leftLen + j] = right[j];
@@ -182,7 +205,7 @@ function mergeSolvesByTimestampFast(left, right) {
     let firstChangedIndex = -1;
 
     while (leftIndex < leftLen && rightIndex < rightLen) {
-        if ((left[leftIndex]?.timestamp ?? 0) <= (right[rightIndex]?.timestamp ?? 0)) {
+        if (compareSolvesByTimestamp(left[leftIndex], right[rightIndex]) <= 0) {
             merged[writeIndex++] = left[leftIndex++];
         } else {
             if (firstChangedIndex === -1) firstChangedIndex = writeIndex;
@@ -210,6 +233,7 @@ class SessionManager extends EventEmitter {
         this._activeId = null;
         this._ready = false;
         this._pendingSolvePersistence = new Set();
+        this._persistenceChain = Promise.resolve();
         this._solveMutationGeneration = 0;
         registerBeforeDataExportHook(() => this.waitForPendingSolvePersistence());
     }
@@ -232,6 +256,7 @@ class SessionManager extends EventEmitter {
             sessions: dbSessions,
             activeSessionId: preloadedActiveId,
             activeSolves: preloadedActiveSolves,
+            activeStorageChunksCanonical,
         } = await db.loadBootstrapSessionData(savedActiveId);
 
         const legacyScrambleType = getLegacyScrambleTypeFallback();
@@ -274,6 +299,9 @@ class SessionManager extends EventEmitter {
                 scrambleType: nextScrambleType,
                 settings: normalizedSessionSettings,
                 solveCount: solveCounts[index] ?? 0,
+                storageRevision: Number.isFinite(s.storageRevision) ? Math.max(0, Math.floor(s.storageRevision)) : 0,
+                storageChunksCanonical: typeof s.chunksCanonical === 'boolean' ? s.chunksCanonical : null,
+                storageDiverged: false,
                 solves: [],
                 solvesLoaded: false,
                 solveById: null,
@@ -301,7 +329,9 @@ class SessionManager extends EventEmitter {
         // Hydrate solves for the active session (using preloaded bootstrap data if matched)
         const activeSession = this.getActiveSession();
         if (activeSession && preloadedActiveId === this._activeId && Array.isArray(preloadedActiveSolves)) {
-            setSessionSolves(activeSession, preloadedActiveSolves, true);
+            setSessionSolves(activeSession, preloadedActiveSolves, true, {
+                storageChunksCanonical: activeStorageChunksCanonical === true,
+            });
         } else {
             await this._loadSolvesFor(this._activeId);
         }
@@ -373,8 +403,14 @@ class SessionManager extends EventEmitter {
     async _loadSolvesFor(sessionId) {
         const session = this._sessions.find(s => s.id === sessionId);
         if (!session) return;
-        session.solves = await db.getSolvesBySession(sessionId);
-        setSessionSolves(session, session.solves, true);
+        const {
+            solves,
+            storageChunksCanonical,
+            storageRevision,
+        } = await db.getSolvesBySessionWithMeta(sessionId);
+        session.storageRevision = storageRevision;
+        session.storageDiverged = false;
+        setSessionSolves(session, solves, true, { storageChunksCanonical });
     }
 
     _serializeSession(session) {
@@ -400,10 +436,15 @@ class SessionManager extends EventEmitter {
                 ? settings.getSessionSettingsForNewSession()
                 : settings.normalizeSessionSettings(sessionSettings),
             solveCount: 0,
+            storageRevision: 0,
+            storageChunksCanonical: true,
             solves: [],
             solvesLoaded: false,
-            solveById: new Map(),
-            solveIndexById: new Map(),
+            solveById: null,
+            solveIndexById: null,
+            allTimestampsNonNegative: true,
+            isSortedByTimestamp: true,
+            _filteredCache: null,
         };
         this._sessions.push(session);
         await db.addSession(this._serializeSession(session));
@@ -468,10 +509,15 @@ class SessionManager extends EventEmitter {
             scrambleType: sanitizeSessionScrambleType(activeSession?.scrambleType ?? getLegacyScrambleTypeFallback()),
             settings: settings.getSessionSettingsForNewSession(),
             solveCount: 0,
+            storageRevision: 0,
+            storageChunksCanonical: true,
             solves: [],
             solvesLoaded: false,
-            solveById: new Map(),
-            solveIndexById: new Map(),
+            solveById: null,
+            solveIndexById: null,
+            allTimestampsNonNegative: true,
+            isSortedByTimestamp: true,
+            _filteredCache: null,
         };
         this._sessions.push(session);
         await db.addSession(this._serializeSession(session));
@@ -570,6 +616,12 @@ class SessionManager extends EventEmitter {
         return this._solveMutationGeneration;
     }
 
+    _enqueueSolvePersistence(taskFn, { onPersisted = null, warningMessage = 'Could not persist solve change:' } = {}) {
+        const run = this._persistenceChain.then(() => taskFn());
+        this._persistenceChain = run.catch(() => {});
+        return this._trackSolvePersistence(run, { onPersisted, warningMessage });
+    }
+
     _trackSolvePersistence(persistence, { onPersisted = null, warningMessage = 'Could not persist solve change:' } = {}) {
         if (!persistence || typeof persistence.then !== 'function') return persistence;
 
@@ -624,7 +676,17 @@ class SessionManager extends EventEmitter {
         session.solves.push(solve);
         session.solveCount += 1;
         indexSessionSolve(session, solve, session.solves.length - 1);
-        this._trackSolvePersistence(db.addSolve(cloneSolveForPersistence(solve)), {
+        const persistedSolve = cloneSolveForPersistence(solve);
+        this._enqueueSolvePersistence(async () => {
+            const result = await db.addSolve(persistedSolve);
+            if (Number.isFinite(result?.storageRevision)) {
+                session.storageRevision = result.storageRevision;
+            }
+            if (result?.rebuilt && session.isSortedByTimestamp !== false) {
+                session.storageChunksCanonical = true;
+            }
+            return result;
+        }, {
             onPersisted: () => this.emit('solvePersisted', solve),
             warningMessage: 'Could not persist solve:',
         });
@@ -650,10 +712,19 @@ class SessionManager extends EventEmitter {
     togglePenalty(solveId, penalty) {
         const location = this._findSolveLocation(solveId);
         const solve = location?.solve;
-        if (!solve) return null;
+        const session = location?.session;
+        if (!solve || !session) return null;
         this._markSolveDataMutation();
         solve.penalty = solve.penalty === penalty ? null : penalty;
-        this._trackSolvePersistence(db.updateSolve(solve, { solveIndex: location.index }), {
+        const persistedSolve = cloneSolveForPersistence(solve);
+        const solveIndex = location.index;
+        this._enqueueSolvePersistence(async () => {
+            const result = await db.updateSolve(persistedSolve, { solveIndex });
+            if (Number.isFinite(result?.storageRevision)) {
+                session.storageRevision = result.storageRevision;
+            }
+            return result;
+        }, {
             warningMessage: 'Could not persist solve penalty:',
         });
         this.emit('solveUpdated', solve, {
@@ -667,10 +738,19 @@ class SessionManager extends EventEmitter {
     setSolveComment(solveId, comment) {
         const location = this._findSolveLocation(solveId);
         const solve = location?.solve;
-        if (!solve) return;
+        const session = location?.session;
+        if (!solve || !session) return;
         this._markSolveDataMutation();
         solve.comment = comment;
-        this._trackSolvePersistence(db.updateSolve(solve, { solveIndex: location.index }), {
+        const persistedSolve = cloneSolveForPersistence(solve);
+        const solveIndex = location.index;
+        this._enqueueSolvePersistence(async () => {
+            const result = await db.updateSolve(persistedSolve, { solveIndex });
+            if (Number.isFinite(result?.storageRevision)) {
+                session.storageRevision = result.storageRevision;
+            }
+            return result;
+        }, {
             warningMessage: 'Could not persist solve comment:',
         });
         this.emit('solveUpdated', solve, {
@@ -686,19 +766,40 @@ class SessionManager extends EventEmitter {
         if (!session) return;
         const solveIndex = location.index;
         if (solveIndex < 0) return;
+        const previousCount = session.solves.length;
+        const canReusePrefix = session.storageChunksCanonical === true && session.isSortedByTimestamp !== false;
         this._markSolveDataMutation();
         session.solves.splice(solveIndex, 1);
-        session.solveCount = Math.max(0, session.solveCount - 1);
+        session.solveCount = session.solves.length;
         invalidateSolveIndexes(session);
-        this._trackSolvePersistence(db.commitBulkSessionChanges([
-            {
-                kind: 'replace',
-                sessionId: session.id,
-                solves: session.solves,
-                startIndex: solveIndex,
-                sorted: session.isSortedByTimestamp !== false,
-            },
-        ]), {
+        const solvesSnapshot = session.solves.slice();
+        const isSorted = session.isSortedByTimestamp !== false;
+        this._enqueueSolvePersistence(async () => {
+            const result = await db.commitBulkSessionChanges([
+                {
+                    kind: 'replace',
+                    sessionId: session.id,
+                    solves: solvesSnapshot,
+                    startIndex: solveIndex,
+                    sorted: isSorted,
+                    allowPrefixReuse: canReusePrefix,
+                    forceFallback: session.storageDiverged === true,
+                    expectedStorageRevision: session.storageRevision,
+                    expectedPreviousCount: previousCount,
+                    fallbackDeletedIds: [solveId],
+                },
+            ]);
+            if (Number.isFinite(result?.revisions?.[session.id])) {
+                session.storageRevision = result.revisions[session.id];
+            }
+            if (result?.fallbackUsed?.[session.id]) {
+                session.storageDiverged = true;
+                session.storageChunksCanonical = false;
+            } else {
+                session.storageChunksCanonical = true;
+            }
+            return result;
+        }, {
             warningMessage: 'Could not persist solve deletion:',
         });
         this.emit('solveDeleted', solveId);
@@ -715,11 +816,20 @@ class SessionManager extends EventEmitter {
         if (sourceIndex === -1) return null;
         this._markSolveDataMutation();
 
+        const previousSourceCount = sourceSession.solves.length;
+        const previousSourceCanonical = sourceSession.storageChunksCanonical;
+        const previousTargetCount = targetSession.solveCount;
+        const previousTargetCanonical = targetSession.storageChunksCanonical;
+        const previousTargetAllNonNegative = targetSession.allTimestampsNonNegative;
+        const previousTargetSorted = targetSession.isSortedByTimestamp;
+        const sourceCanReusePrefix = sourceSession.storageChunksCanonical === true && sourceSession.isSortedByTimestamp !== false;
+        const targetCanReusePrefix = targetSession.storageChunksCanonical === true && targetSession.isSortedByTimestamp !== false;
+
         const [solve] = sourceSession.solves.splice(sourceIndex, 1);
         const shouldSyncTargetSolves = Boolean(targetSession.solvesLoaded || targetSession.solveCount === 0);
         const wasTargetSolvesLoaded = targetSession.solvesLoaded;
 
-        sourceSession.solveCount = Math.max(0, sourceSession.solveCount - 1);
+        sourceSession.solveCount = sourceSession.solves.length;
         targetSession.solveCount += 1;
         solve.sessionId = targetSession.id;
 
@@ -728,43 +838,90 @@ class SessionManager extends EventEmitter {
             targetSession.solvesLoaded = true;
             insertIndex = findSolveInsertIndex(targetSession.solves, solve);
             targetSession.solves.splice(insertIndex, 0, solve);
+            if (!(solve.timestamp >= 0)) {
+                targetSession.allTimestampsNonNegative = false;
+                targetSession.isSortedByTimestamp = false;
+                targetSession.storageChunksCanonical = false;
+            }
         }
         invalidateSolveIndexes(sourceSession);
         if (shouldSyncTargetSolves) invalidateSolveIndexes(targetSession);
 
+        const sourceSnapshot = sourceSession.solves.slice();
+        const targetSnapshot = shouldSyncTargetSolves ? targetSession.solves.slice() : null;
+        const movedSolveCopy = cloneSolveForPersistence(solve);
+        const sourceSorted = sourceSession.isSortedByTimestamp !== false;
+        const targetSorted = targetSession.isSortedByTimestamp !== false;
+
         try {
-            const dbOps = [
-                {
-                    kind: 'replace',
-                    sessionId: sourceSession.id,
-                    solves: sourceSession.solves,
-                    startIndex: sourceIndex,
-                    sorted: sourceSession.isSortedByTimestamp !== false,
-                },
-                shouldSyncTargetSolves
-                    ? {
+            const movePersistence = this._enqueueSolvePersistence(async () => {
+                const dbOps = [
+                    {
                         kind: 'replace',
-                        sessionId: targetSession.id,
-                        solves: targetSession.solves,
-                        startIndex: insertIndex,
-                        sorted: targetSession.isSortedByTimestamp !== false,
-                    }
-                    : {
-                        kind: 'mergeIntoUnloaded',
-                        sessionId: targetSession.id,
-                        incomingSolves: [solve],
+                        sessionId: sourceSession.id,
+                        solves: sourceSnapshot,
+                        startIndex: sourceIndex,
+                        sorted: sourceSorted,
+                        allowPrefixReuse: sourceCanReusePrefix,
+                        forceFallback: sourceSession.storageDiverged === true,
+                        expectedStorageRevision: sourceSession.storageRevision,
+                        expectedPreviousCount: previousSourceCount,
+                        fallbackDeletedIds: [solveId],
                     },
-            ];
-            const movePersistence = db.commitBulkSessionChanges(dbOps);
-            this._trackSolvePersistence(movePersistence, {
+                    shouldSyncTargetSolves
+                        ? {
+                            kind: 'replace',
+                            sessionId: targetSession.id,
+                            solves: targetSnapshot,
+                            startIndex: insertIndex,
+                            sorted: targetSorted,
+                            allowPrefixReuse: targetCanReusePrefix && wasTargetSolvesLoaded,
+                            forceFallback: targetSession.storageDiverged === true,
+                            expectedStorageRevision: targetSession.storageRevision,
+                            expectedPreviousCount: previousTargetCount,
+                            fallbackIncomingSolves: [movedSolveCopy],
+                        }
+                        : {
+                            kind: 'mergeIntoUnloaded',
+                            sessionId: targetSession.id,
+                            incomingSolves: [movedSolveCopy],
+                        },
+                ];
+                const result = await db.commitBulkSessionChanges(dbOps);
+                if (Number.isFinite(result?.revisions?.[sourceSession.id])) {
+                    sourceSession.storageRevision = result.revisions[sourceSession.id];
+                }
+                if (Number.isFinite(result?.revisions?.[targetSession.id])) {
+                    targetSession.storageRevision = result.revisions[targetSession.id];
+                }
+                if (result?.fallbackUsed?.[sourceSession.id]) {
+                    sourceSession.storageDiverged = true;
+                    sourceSession.storageChunksCanonical = false;
+                } else {
+                    sourceSession.storageChunksCanonical = true;
+                }
+                if (shouldSyncTargetSolves) {
+                    if (result?.fallbackUsed?.[targetSession.id]) {
+                        targetSession.storageDiverged = true;
+                        targetSession.storageChunksCanonical = false;
+                    } else {
+                        targetSession.storageChunksCanonical = true;
+                    }
+                }
+                return result;
+            }, {
                 warningMessage: 'Could not persist solve move:',
             });
             await movePersistence;
         } catch (error) {
             solve.sessionId = sourceSession.id;
             sourceSession.solves.splice(sourceIndex, 0, solve);
-            sourceSession.solveCount += 1;
-            targetSession.solveCount = Math.max(0, targetSession.solveCount - 1);
+            sourceSession.solveCount = previousSourceCount;
+            sourceSession.storageChunksCanonical = previousSourceCanonical;
+            targetSession.solveCount = previousTargetCount;
+            targetSession.storageChunksCanonical = previousTargetCanonical;
+            targetSession.allTimestampsNonNegative = previousTargetAllNonNegative;
+            targetSession.isSortedByTimestamp = previousTargetSorted;
 
             if (shouldSyncTargetSolves) {
                 targetSession.solvesLoaded = wasTargetSolvesLoaded;
@@ -823,10 +980,15 @@ class SessionManager extends EventEmitter {
             });
         };
 
+        const previousCanonical = session.storageChunksCanonical;
+        const canReusePrefix = session.storageChunksCanonical === true && session.isSortedByTimestamp !== false;
         this._markSolveDataMutation();
         session.solves = remainingSolves;
         session.solveCount = remainingSolves.length;
         invalidateSolveIndexes(session);
+
+        const solvesSnapshot = remainingSolves.slice();
+        const isSorted = session.isSortedByTimestamp !== false;
 
         try {
             reportProgress({
@@ -837,33 +999,50 @@ class SessionManager extends EventEmitter {
                 percent: 10,
             });
 
-            const deletePersistence = db.commitBulkSessionChanges([
-                {
-                    kind: 'replace',
-                    sessionId: session.id,
-                    solves: remainingSolves,
-                    startIndex: firstRemovedIndex,
-                    sorted: session.isSortedByTimestamp !== false,
-                },
-            ], {
-                onProgress: ({ completed, total }) => {
-                    const ratio = total > 0 ? completed / total : 1;
-                    reportProgress({
-                        phase: 'writing',
-                        completed: Math.round(deletedSolveIds.length * ratio),
-                        total: deletedSolveIds.length,
-                        processed: Math.round(deletedSolveIds.length * ratio),
-                        percent: 10 + Math.round(ratio * 90),
-                    });
-                },
-            });
-            this._trackSolvePersistence(deletePersistence, {
+            const deletePersistence = this._enqueueSolvePersistence(async () => {
+                const result = await db.commitBulkSessionChanges([
+                    {
+                        kind: 'replace',
+                        sessionId: session.id,
+                        solves: solvesSnapshot,
+                        startIndex: firstRemovedIndex,
+                        sorted: isSorted,
+                        allowPrefixReuse: canReusePrefix,
+                        forceFallback: session.storageDiverged === true,
+                        expectedStorageRevision: session.storageRevision,
+                        expectedPreviousCount: previousSolveCount,
+                        fallbackDeletedIds: deletedSolveIds,
+                    },
+                ], {
+                    onProgress: ({ completed, total }) => {
+                        const ratio = total > 0 ? completed / total : 1;
+                        reportProgress({
+                            phase: 'writing',
+                            completed: Math.round(deletedSolveIds.length * ratio),
+                            total: deletedSolveIds.length,
+                            processed: Math.round(deletedSolveIds.length * ratio),
+                            percent: 10 + Math.round(ratio * 90),
+                        });
+                    },
+                });
+                if (Number.isFinite(result?.revisions?.[session.id])) {
+                    session.storageRevision = result.revisions[session.id];
+                }
+                if (result?.fallbackUsed?.[session.id]) {
+                    session.storageDiverged = true;
+                    session.storageChunksCanonical = false;
+                } else {
+                    session.storageChunksCanonical = true;
+                }
+                return result;
+            }, {
                 warningMessage: 'Could not persist bulk solve deletion:',
             });
             await deletePersistence;
         } catch (error) {
             session.solves = previousSolves;
             session.solveCount = previousSolveCount;
+            session.storageChunksCanonical = previousCanonical;
             invalidateSolveIndexes(session);
             throw error;
         }
@@ -925,6 +1104,13 @@ class SessionManager extends EventEmitter {
             });
         };
 
+        const previousSourceCanonical = sourceSession.storageChunksCanonical;
+        const previousTargetCanonical = targetSession.storageChunksCanonical;
+        const previousTargetAllNonNegative = targetSession.allTimestampsNonNegative;
+        const previousTargetSorted = targetSession.isSortedByTimestamp;
+        const sourceCanReusePrefix = sourceSession.storageChunksCanonical === true && sourceSession.isSortedByTimestamp !== false;
+        const targetCanReusePrefix = targetSession.storageChunksCanonical === true && targetSession.isSortedByTimestamp !== false;
+
         this._markSolveDataMutation();
         const shouldSyncTargetSolves = Boolean(targetSession.solvesLoaded || targetSession.solveCount === 0);
 
@@ -945,6 +1131,13 @@ class SessionManager extends EventEmitter {
             setSessionSolves(targetSession, mergeResult.merged, true);
         }
 
+        const sourceSnapshot = remainingSolves.slice();
+        const targetSnapshot = shouldSyncTargetSolves ? targetSession.solves.slice() : null;
+        const movedIds = movedSolves.map((solve) => solve.id);
+        const movedCopies = movedSolves.map((solve) => cloneSolveForPersistence(solve));
+        const sourceSorted = sourceSession.isSortedByTimestamp !== false;
+        const targetSorted = targetSession.isSortedByTimestamp !== false;
+
         try {
             reportProgress({
                 phase: 'writing',
@@ -954,51 +1147,87 @@ class SessionManager extends EventEmitter {
                 percent: 10,
             });
 
-            const dbOps = [
-                {
-                    kind: 'replace',
-                    sessionId: sourceSession.id,
-                    solves: remainingSolves,
-                    startIndex: firstRemovedIndex,
-                    sorted: sourceSession.isSortedByTimestamp !== false,
-                },
-                shouldSyncTargetSolves
-                    ? {
+            const movePersistence = this._enqueueSolvePersistence(async () => {
+                const dbOps = [
+                    {
                         kind: 'replace',
-                        sessionId: targetSession.id,
-                        solves: targetSession.solves,
-                        startIndex: firstInsertedIndex,
-                        sorted: targetSession.isSortedByTimestamp !== false,
-                    }
-                    : {
-                        kind: 'mergeIntoUnloaded',
-                        sessionId: targetSession.id,
-                        incomingSolves: movedSolves,
+                        sessionId: sourceSession.id,
+                        solves: sourceSnapshot,
+                        startIndex: firstRemovedIndex,
+                        sorted: sourceSorted,
+                        allowPrefixReuse: sourceCanReusePrefix,
+                        forceFallback: sourceSession.storageDiverged === true,
+                        expectedStorageRevision: sourceSession.storageRevision,
+                        expectedPreviousCount: previousSourceSolveCount,
+                        fallbackDeletedIds: movedIds,
                     },
-            ];
+                    shouldSyncTargetSolves
+                        ? {
+                            kind: 'replace',
+                            sessionId: targetSession.id,
+                            solves: targetSnapshot,
+                            startIndex: firstInsertedIndex,
+                            sorted: targetSorted,
+                            allowPrefixReuse: targetCanReusePrefix && previousTargetSolvesLoaded,
+                            forceFallback: targetSession.storageDiverged === true,
+                            expectedStorageRevision: targetSession.storageRevision,
+                            expectedPreviousCount: previousTargetSolveCount,
+                            fallbackIncomingSolves: movedCopies,
+                        }
+                        : {
+                            kind: 'mergeIntoUnloaded',
+                            sessionId: targetSession.id,
+                            incomingSolves: movedCopies,
+                        },
+                ];
 
-            const movePersistence = db.commitBulkSessionChanges(dbOps, {
-                onProgress: ({ completed, total }) => {
-                    const ratio = total > 0 ? completed / total : 1;
-                    reportProgress({
-                        phase: 'writing',
-                        completed: Math.round(movedSolves.length * ratio),
-                        total: movedSolves.length,
-                        processed: Math.round(movedSolves.length * ratio),
-                        percent: 10 + Math.round(ratio * 90),
-                    });
-                },
-            });
-            this._trackSolvePersistence(movePersistence, {
+                const result = await db.commitBulkSessionChanges(dbOps, {
+                    onProgress: ({ completed, total }) => {
+                        const ratio = total > 0 ? completed / total : 1;
+                        reportProgress({
+                            phase: 'writing',
+                            completed: Math.round(movedSolves.length * ratio),
+                            total: movedSolves.length,
+                            processed: Math.round(movedSolves.length * ratio),
+                            percent: 10 + Math.round(ratio * 90),
+                        });
+                    },
+                });
+                if (Number.isFinite(result?.revisions?.[sourceSession.id])) {
+                    sourceSession.storageRevision = result.revisions[sourceSession.id];
+                }
+                if (Number.isFinite(result?.revisions?.[targetSession.id])) {
+                    targetSession.storageRevision = result.revisions[targetSession.id];
+                }
+                if (result?.fallbackUsed?.[sourceSession.id]) {
+                    sourceSession.storageDiverged = true;
+                    sourceSession.storageChunksCanonical = false;
+                } else {
+                    sourceSession.storageChunksCanonical = true;
+                }
+                if (shouldSyncTargetSolves) {
+                    if (result?.fallbackUsed?.[targetSession.id]) {
+                        targetSession.storageDiverged = true;
+                        targetSession.storageChunksCanonical = false;
+                    } else {
+                        targetSession.storageChunksCanonical = true;
+                    }
+                }
+                return result;
+            }, {
                 warningMessage: 'Could not persist bulk solve move:',
             });
             await movePersistence;
         } catch (error) {
             sourceSession.solves = previousSourceSolves;
             sourceSession.solveCount = previousSourceSolveCount;
+            sourceSession.storageChunksCanonical = previousSourceCanonical;
             targetSession.solves = previousTargetSolves;
             targetSession.solveCount = previousTargetSolveCount;
             targetSession.solvesLoaded = previousTargetSolvesLoaded;
+            targetSession.storageChunksCanonical = previousTargetCanonical;
+            targetSession.allTimestampsNonNegative = previousTargetAllNonNegative;
+            targetSession.isSortedByTimestamp = previousTargetSorted;
 
             for (let i = 0; i < movedSolves.length; i += 1) {
                 movedSolves[i].sessionId = sourceSession.id;

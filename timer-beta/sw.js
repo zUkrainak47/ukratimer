@@ -59,7 +59,33 @@ const LOCAL_PRECACHE_PATHS = [
     './js/streaks.js?v=2026120904',
     './js/google-drive-sync.js?v=2026120904',
     './js/changelog.js?v=2026120904',
+    './resources/comment.svg',
+    './resources/comment-off.svg',
+    './resources/calendar-date.svg',
+    './resources/calendar-date-off.svg',
+    './resources/clock.svg',
+    './resources/legend.svg',
+    './resources/hashtag.svg',
+    './resources/hashtag-full.svg',
+    './resources/settings.svg',
+    './resources/distribution.svg',
+    './resources/distribution-cumulative.svg',
+    './resources/distribution-normal.svg',
+    './resources/fullscreen.svg',
+    './resources/restore.svg',
+    './resources/circle.svg',
+    './resources/compress.svg',
+    './resources/expand.svg',
+    './resources/trending-down.svg',
+    './resources/trash.svg',
+    './resources/search.svg',
+    './resources/camera-video.svg',
+    './resources/camera-video-off.svg',
+    './resources/top-right.svg',
     './resources/pwa-icon.svg',
+    './resources/pwa-icon-192.png',
+    './resources/pwa-icon-512.png',
+    './resources/pwa-icon-180.png',
     './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2',
     './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2',
 ];
@@ -143,7 +169,6 @@ self.addEventListener('install', (event) => {
     event.waitUntil((async () => {
         const cache = await caches.open(APP_CACHE_NAME);
         await addLocalAssetsToCache(cache);
-        await self.skipWaiting();
     })());
 });
 

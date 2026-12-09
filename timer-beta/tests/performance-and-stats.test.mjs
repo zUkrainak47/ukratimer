@@ -162,7 +162,7 @@ test('toDayKey fast day-boundary cache matches Date formatting across midnight a
     }
 });
 
-test('scramble-worker generates clean valid scrambles for all 15 worker puzzle types', async () => {
+test('scramble-worker generates clean valid scrambles for all 13 fast/medium worker puzzle types', async () => {
     const posted = [];
     const ctx = vm.createContext({
         console,
@@ -475,9 +475,217 @@ test('db.commitBulkSessionChanges only rewrites chunks at or after firstChangedI
         assert.equal(opCounts.chunkDeletes, 1);
         assert.equal(stores.sessions.get('s1').solveCount, 0);
         assert.equal((await dbMod.getSolvesBySession('s1')).length, 0);
+
+        // 4. Multi-tab safety: stale delete/move fallback preserves solves added by another tab
+        const s3Solves = [
+            { id: 'a', sessionId: 's3', time: 10000, penalty: null, timestamp: 1000 },
+            { id: 'b', sessionId: 's3', time: 11000, penalty: null, timestamp: 2000 },
+        ];
+        stores.sessions.set('s3', { id: 's3', name: 'S3', order: 2, solveCount: 2 });
+        const seeded = await dbMod.commitBulkSessionChanges([
+            { kind: 'replace', sessionId: 's3', solves: s3Solves, startIndex: 0, sorted: true },
+        ]);
+        const tab1Revision = seeded.revisions.s3;
+        // Another tab adds solve 'c' directly to IndexedDB
+        await dbMod.addSolve({ id: 'c', sessionId: 's3', time: 9500, penalty: null, timestamp: 3000 });
+        // Tab 1 (with stale in-memory [a, b]) deletes 'a'
+        const deleteRes = await dbMod.commitBulkSessionChanges([
+            {
+                kind: 'replace',
+                sessionId: 's3',
+                solves: [s3Solves[1]],
+                startIndex: 0,
+                sorted: true,
+                expectedStorageRevision: tab1Revision,
+                expectedPreviousCount: 2,
+                fallbackDeletedIds: ['a'],
+            },
+        ]);
+        assert.equal(deleteRes.fallbackUsed.s3, true, 'should detect stale revision and use ID-based fallback');
+        const afterTab1Delete = await dbMod.getSolvesBySession('s3');
+        assert.deepEqual(afterTab1Delete.map((s) => s.id), ['b', 'c'], 'solve c added by another tab must be preserved');
+
+        // 5. Out-of-order stored chunks: addSolve with an earlier timestamp keeps chunks sorted,
+        //    AND pre-existing out-of-order chunks force full rewrite on tail delete (no lost or duplicate solves)
+        const s4Solves = makeRangeSolves('s4', 0, 600, 100000);
+        stores.sessions.set('s4', { id: 's4', name: 'S4', order: 3, solveCount: 600 });
+        await dbMod.commitBulkSessionChanges([
+            { kind: 'replace', sessionId: 's4', solves: s4Solves, startIndex: 0, sorted: true },
+        ]);
+        // Adding an earlier-timestamped solve must rebuild sorted instead of appending out of order
+        await dbMod.addSolve({ id: 'early_added', sessionId: 's4', time: 9000, penalty: null, timestamp: 500 });
+        const afterEarlyAdd = await dbMod.getSolvesBySessionWithMeta('s4');
+        assert.equal(afterEarlyAdd.storageChunksCanonical, true);
+        assert.equal(afterEarlyAdd.solves[0].id, 'early_added');
+        assert.equal(afterEarlyAdd.solves.length, 601);
+
+        // Simulate legacy pre-existing out-of-order chunks on disk (early solve physically in chunk 1)
+        const legacyS5Solves = makeRangeSolves('s5', 0, 600, 100000);
+        const legacyEarly = { id: 'legacy_early', sessionId: 's5', time: 8000, penalty: null, timestamp: 100 };
+        stores.sessions.set('s5', { id: 's5', name: 'S5', order: 4, solveCount: 601 });
+        stores.solveChunks.set('s5\u00000000000000', {
+            id: 's5\u00000000000000',
+            sessionId: 's5',
+            chunkIndex: 0,
+            solves: legacyS5Solves.slice(0, 512),
+        });
+        stores.solveChunks.set('s5\u00000000000001', {
+            id: 's5\u00000000000001',
+            sessionId: 's5',
+            chunkIndex: 1,
+            solves: [...legacyS5Solves.slice(512), legacyEarly],
+        });
+        const loadedS5 = await dbMod.getSolvesBySessionWithMeta('s5');
+        assert.equal(loadedS5.storageChunksCanonical, false, 'out-of-order chunks on disk must be flagged non-canonical');
+        assert.equal(loadedS5.solves[0].id, 'legacy_early');
+        // Delete last solve (index 600, in chunk 1): must rewrite from chunk 0 so legacy_early is NOT lost and solve 511 is NOT duplicated
+        const afterTailDelete = loadedS5.solves.slice(0, 600);
+        await dbMod.commitBulkSessionChanges([
+            {
+                kind: 'replace',
+                sessionId: 's5',
+                solves: afterTailDelete,
+                startIndex: 600,
+                sorted: true,
+                allowPrefixReuse: loadedS5.storageChunksCanonical,
+            },
+        ]);
+        const reloadedS5 = await dbMod.getSolvesBySessionWithMeta('s5');
+        assert.equal(reloadedS5.storageChunksCanonical, true);
+        assert.equal(reloadedS5.solves.length, 600);
+        assert.equal(reloadedS5.solves[0].id, 'legacy_early', 'earlier solve must not be lost');
+        assert.equal(new Set(reloadedS5.solves.map((s) => s.id)).size, 600, 'must have zero duplicate solves');
     } finally {
         globalThis.indexedDB = prevIndexedDB;
         globalThis.IDBKeyRange = prevIDBKeyRange;
         globalThis.localStorage = prevLocalStorage;
     }
+});
+
+test('DailyStreakStore preserves concurrent mutations during init() and avoids double-counting updateSolve before init()', async () => {
+    const prevIndexedDB = globalThis.indexedDB;
+    const prevIDBKeyRange = globalThis.IDBKeyRange;
+    const prevLocalStorage = globalThis.localStorage;
+    const prevWindow = globalThis.window;
+
+    const todayTs = new Date(2026, 5, 15, 12, 0, 0).getTime();
+    const todayKey = toDayKey(todayTs);
+    const storedLs = new Map([
+        ['cubetimer_db_v2_ready', '1'],
+        ['cubetimer_dailyStreakDayCountsCache_v1', JSON.stringify({ [todayKey]: 1 })],
+    ]);
+
+    const chunkEntries = [
+        {
+            id: 's1\u00000000000000',
+            sessionId: 's1',
+            chunkIndex: 0,
+            solves: [{ id: 's_existing', sessionId: 's1', time: 10000, penalty: null, timestamp: todayTs }],
+        },
+    ];
+
+    let releaseCursor = null;
+    const cursorPaused = new Promise((resolve) => {
+        releaseCursor = resolve;
+    });
+
+    globalThis.localStorage = {
+        getItem: (k) => (storedLs.has(k) ? storedLs.get(k) : null),
+        setItem: (k, v) => storedLs.set(k, String(v)),
+        removeItem: (k) => storedLs.delete(k),
+    };
+    globalThis.window = undefined;
+    globalThis.IDBKeyRange = { bound: (lower, upper) => ({ lower, upper }) };
+
+    const fakeDb = {
+        objectStoreNames: { contains: (n) => n === 'solveChunks' || n === 'sessions' },
+        transaction() {
+            const tx = {
+                objectStore: () => ({
+                    openCursor() {
+                        const req = { result: null, onsuccess: null, onerror: null };
+                        let idx = 0;
+                        const emitNext = () => {
+                            if (idx < chunkEntries.length) {
+                                const value = structuredClone(chunkEntries[idx++]);
+                                req.result = {
+                                    value,
+                                    continue: () => {
+                                        cursorPaused.then(() => {
+                                            req.result = null;
+                                            req.onsuccess?.({ target: req });
+                                        });
+                                    },
+                                };
+                                req.onsuccess?.({ target: req });
+                            } else {
+                                req.result = null;
+                                req.onsuccess?.({ target: req });
+                            }
+                        };
+                        queueMicrotask(emitNext);
+                        return req;
+                    },
+                }),
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+            };
+            cursorPaused.then(() => setTimeout(() => tx.oncomplete?.(), 0));
+            return tx;
+        },
+        close() {},
+    };
+
+    globalThis.indexedDB = {
+        open() {
+            const req = { result: fakeDb, onupgradeneeded: null, onblocked: null, onsuccess: null, onerror: null };
+            queueMicrotask(() => req.onsuccess?.({ target: req }));
+            return req;
+        },
+    };
+
+    try {
+        const streaksMod = await import(`../js/streaks.js?raceTest=${Date.now()}`);
+        const store = new streaksMod.DailyStreakStore();
+
+        // 1. Editing an existing solve (e.g. toggling +2) before init() must NOT double-count today
+        store.updateSolve({ id: 's_existing', sessionId: 's1', time: 10000, penalty: '+2', timestamp: todayTs });
+        assert.equal(store.getState(1, todayTs).todayCount, 1);
+
+        // 2. Start background init() (which reads only [s_existing] before pausing)
+        const initPromise = store.init();
+        await new Promise((r) => setTimeout(r, 10));
+
+        // While init() is in flight, add a new solve today -> todayCount becomes 2
+        store.upsertSolve({ id: 's_concurrent', sessionId: 's1', time: 9500, penalty: null, timestamp: todayTs + 5000 });
+        assert.equal(store.getState(1, todayTs).todayCount, 2);
+
+        // Let init() finish with stale snapshot [s_existing] -> replay must keep todayCount === 2!
+        releaseCursor();
+        await initPromise;
+        assert.equal(store.getState(1, todayTs).todayCount, 2);
+    } finally {
+        globalThis.indexedDB = prevIndexedDB;
+        globalThis.IDBKeyRange = prevIDBKeyRange;
+        globalThis.localStorage = prevLocalStorage;
+        globalThis.window = prevWindow;
+    }
+});
+
+test('index.html and sw.js keep canonical worker URL, unversioned font preloads, and safe SW activation', () => {
+    const html = fs.readFileSync(path.resolve(__dirname, '../index.html'), 'utf8');
+    const sw = fs.readFileSync(path.resolve(__dirname, '../sw.js'), 'utf8');
+
+    // Early boot worker URL must match SW precache (no &prewarm= query param) and clean up on error
+    assert.ok(!html.includes('&prewarm='), 'early boot worker URL should not include &prewarm= query param');
+    assert.ok(html.includes("postMessage({ action: 'prewarm', type })"), 'early boot worker should prewarm via postMessage');
+    assert.ok(html.includes("addEventListener('error'"), 'early boot worker should clear reference on error');
+
+    // Font preloads must not append ?v= since fonts.css and sw.js use unversioned hashed filenames
+    assert.ok(!/\.woff2\?v=/.test(html), 'font preload URLs should not append ?v=');
+
+    // SW install must not unconditionally skipWaiting() while update toast manages reload
+    const installBlock = sw.slice(sw.indexOf("addEventListener('install'"), sw.indexOf("addEventListener('activate'"));
+    assert.ok(!installBlock.includes('skipWaiting'), 'SW install should wait for user reload instead of calling skipWaiting()');
 });

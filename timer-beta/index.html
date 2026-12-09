@@ -25,11 +25,11 @@
   <link rel="manifest" href="manifest.webmanifest?v=2026120904">
   <link rel="apple-touch-icon" href="resources/pwa-icon-180.png?v=2026120904">
 
-  <!-- Fonts (only critical above-the-fold Latin subsets) -->
-  <link rel="preload" href="resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2?v=2026120904" as="font"
+  <!-- Fonts (only critical above-the-fold Latin subsets; unversioned to match fonts.css and SW cache) -->
+  <link rel="preload" href="resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2" as="font"
     type="font/woff2" crossorigin>
   <link rel="preload"
-    href="resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2?v=2026120904"
+    href="resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2"
     as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="css/fonts.css?v=2026120904">
 
@@ -64,10 +64,17 @@
       } catch (_e) {}
       if (!hasCached && workerTypes.has(type)) {
         try {
+          const worker = new Worker('js/scramblers/scramble-worker.js?v=2026120904');
+          const clearFailedBootWorker = () => {
+            if (window.__ukraScrambleWorker === worker) {
+              delete window.__ukraScrambleWorker;
+              delete window.__ukraScrambleWorkerKind;
+            }
+          };
+          worker.addEventListener('error', clearFailedBootWorker, { once: true });
           window.__ukraScrambleWorkerKind = (type === '444' || type === 'fto') ? 'heavy' : 'fast';
-          window.__ukraScrambleWorker = new Worker(
-            'js/scramblers/scramble-worker.js?v=2026120904&prewarm=' + encodeURIComponent(type)
-          );
+          window.__ukraScrambleWorker = worker;
+          worker.postMessage({ action: 'prewarm', type });
         } catch (_e) {}
       }
     })();
