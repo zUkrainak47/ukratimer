@@ -504,7 +504,9 @@ class SessionManager extends EventEmitter {
         this._activeId = id;
         save('activeSessionId', id);
         await this._loadSolvesFor(id);
-        settings.setActiveSessionContext(id, this.getActiveSession()?.settings || {});
+        const activeSession = this.getActiveSession();
+        if (this._activeId !== id || !activeSession) return;
+        settings.setActiveSessionContext(id, activeSession.settings || {});
         this.emit('sessionChanged', id);
     }
 

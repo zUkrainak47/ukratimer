@@ -1333,3 +1333,385 @@ test('SessionManager.setActiveSession, ensureSessionSolvesLoaded, and deleteSess
         globalThis.document = prevDocument;
     }
 });
+
+test('commitBulkSessionChanges skips deleted sessions without orphaned solveChunks, and SessionManager covers togglePenalty/move/bulk/switch races', async () => {
+    const prevIndexedDB = globalThis.indexedDB;
+    const prevIDBKeyRange = globalThis.IDBKeyRange;
+    const prevLocalStorage = globalThis.localStorage;
+    const prevDocument = globalThis.document;
+
+    globalThis.document = {
+        body: {
+            classList: {
+                toggle() {},
+                add() {},
+                remove() {},
+            },
+        },
+        documentElement: {
+            style: {
+                setProperty() {},
+            },
+        },
+        querySelector() { return null; },
+    };
+
+    const storedLs = new Map([
+        ['cubetimer_db_v2_ready', '1'],
+        ['cubetimer_activeSessionId', JSON.stringify('s1')],
+    ]);
+    const stores = {
+        sessions: new Map([
+            ['s1', {
+                id: 's1',
+                name: 'S1',
+                createdAt: 1,
+                order: 0,
+                scrambleType: '333',
+                settings: { multiPhaseCount: 1 },
+                solveCount: 3,
+                storageRevision: 1,
+                chunksCanonical: true,
+            }],
+            ['s2', {
+                id: 's2',
+                name: 'S2',
+                createdAt: 2,
+                order: 1,
+                scrambleType: '333',
+                settings: { multiPhaseCount: 2 },
+                solveCount: 1,
+                storageRevision: 1,
+                chunksCanonical: true,
+            }],
+            ['s3', {
+                id: 's3',
+                name: 'S3',
+                createdAt: 3,
+                order: 2,
+                scrambleType: '333',
+                settings: { multiPhaseCount: 4 },
+                solveCount: 1,
+                storageRevision: 1,
+                chunksCanonical: true,
+            }],
+        ]),
+        solveChunks: new Map([
+            ['s1\u00000000000000', {
+                id: 's1\u00000000000000',
+                sessionId: 's1',
+                chunkIndex: 0,
+                solves: [
+                    { id: 'a', sessionId: 's1', time: 10000, penalty: null, timestamp: 1000 },
+                    { id: 'b', sessionId: 's1', time: 11000, penalty: null, timestamp: 2000 },
+                    { id: 'c', sessionId: 's1', time: 12000, penalty: null, timestamp: 3000 },
+                ],
+            }],
+            ['s2\u00000000000000', {
+                id: 's2\u00000000000000',
+                sessionId: 's2',
+                chunkIndex: 0,
+                solves: [
+                    { id: 't2_1', sessionId: 's2', time: 15000, penalty: null, timestamp: 1500 },
+                ],
+            }],
+            ['s3\u00000000000000', {
+                id: 's3\u00000000000000',
+                sessionId: 's3',
+                chunkIndex: 0,
+                solves: [
+                    { id: 't3_1', sessionId: 's3', time: 16000, penalty: null, timestamp: 1600 },
+                ],
+            }],
+        ]),
+        solves: new Map(),
+    };
+
+    globalThis.IDBKeyRange = {
+        bound: (lower, upper) => ({ lower, upper }),
+        only: (value) => ({ only: value }),
+    };
+    globalThis.localStorage = {
+        getItem: (k) => (storedLs.has(k) ? storedLs.get(k) : null),
+        setItem: (k, v) => storedLs.set(k, String(v)),
+        removeItem: (k) => storedLs.delete(k),
+    };
+
+    function makeReq(result, gatePromise = null) {
+        const req = { result, onsuccess: null, onerror: null };
+        const fire = () => queueMicrotask(() => req.onsuccess?.({ target: req }));
+        if (gatePromise) {
+            gatePromise.then(fire);
+        } else {
+            fire();
+        }
+        return req;
+    }
+
+    function makeStore(name, gatePromise = null) {
+        const map = stores[name];
+        return {
+            get: (k) => makeReq(map.has(k) ? structuredClone(map.get(k)) : undefined, gatePromise),
+            getAll: (range) => {
+                const vals = [];
+                for (const [k, v] of map.entries()) {
+                    if (!range || (k >= range.lower && k <= range.upper)) vals.push(structuredClone(v));
+                }
+                return makeReq(vals, gatePromise);
+            },
+            put: (v) => { map.set(v.id, structuredClone(v)); return makeReq(v.id, gatePromise); },
+            delete: (keyOrRange) => {
+                if (keyOrRange && typeof keyOrRange === 'object' && 'lower' in keyOrRange) {
+                    for (const k of Array.from(map.keys())) {
+                        if (k >= keyOrRange.lower && k <= keyOrRange.upper) map.delete(k);
+                    }
+                } else {
+                    map.delete(keyOrRange);
+                }
+                return makeReq(undefined, gatePromise);
+            },
+            count: () => makeReq(map.size, gatePromise),
+            openCursor: (range) => {
+                const entries = Array.from(map.entries())
+                    .filter(([k]) => !range || (k >= range.lower && k <= range.upper))
+                    .map(([k, v]) => ({ key: k, value: structuredClone(v) }));
+                let idx = 0;
+                const req = { result: null, onsuccess: null, onerror: null };
+                const advance = () => {
+                    const fire = () => {
+                        if (idx >= entries.length) {
+                            req.result = null;
+                            req.onsuccess?.({ target: req });
+                            return;
+                        }
+                        const current = entries[idx];
+                        idx += 1;
+                        req.result = {
+                            key: current.key,
+                            value: current.value,
+                            delete: () => { map.delete(current.key); },
+                            continue: advance,
+                        };
+                        req.onsuccess?.({ target: req });
+                    };
+                    if (gatePromise) {
+                        gatePromise.then(() => queueMicrotask(fire));
+                    } else {
+                        queueMicrotask(fire);
+                    }
+                };
+                advance();
+                return req;
+            },
+        };
+    }
+
+    let pauseNextWriteGate = null;
+    const armWritePause = () => {
+        let release;
+        const promise = new Promise((resolve) => {
+            release = resolve;
+        });
+        pauseNextWriteGate = { promise, release };
+        return () => {
+            if (pauseNextWriteGate?.release === release) {
+                pauseNextWriteGate = null;
+            }
+            release();
+        };
+    };
+
+    const fakeDb = {
+        objectStoreNames: { contains: (n) => n in stores },
+        transaction(names, mode = 'readonly') {
+            const storeList = Array.isArray(names) ? names : [names];
+            const shouldPause = mode === 'readwrite' && storeList.includes('solveChunks') && pauseNextWriteGate;
+            const gatePromise = shouldPause ? pauseNextWriteGate.promise : null;
+            if (shouldPause) pauseNextWriteGate = null;
+
+            const tx = {
+                objectStoreNames: { contains: (n) => storeList.includes(n) },
+                objectStore: (n) => makeStore(n, gatePromise),
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+            };
+            const finishTx = () => setTimeout(() => tx.oncomplete?.(), 0);
+            if (gatePromise) {
+                gatePromise.then(finishTx);
+            } else {
+                finishTx();
+            }
+            return tx;
+        },
+        close() {},
+    };
+
+    globalThis.indexedDB = {
+        open() {
+            const req = { result: fakeDb, onupgradeneeded: null, onblocked: null, onsuccess: null, onerror: null };
+            queueMicrotask(() => req.onsuccess?.({ target: req }));
+            return req;
+        },
+    };
+
+    try {
+        const sessionMod = await import(`../js/session.js?bulkAndSwitchTest=${Date.now()}`);
+        const settingsMod = await import('../js/settings.js?v=2026120904');
+        const dbMod = await import('../js/db.js?v=2026120904');
+        const sm = sessionMod.sessionManager;
+        await sm.init();
+
+        // 1. commitBulkSessionChanges on deleted sessions must not write orphaned solveChunks
+        const orphanTrainerSolve = {
+            id: 'orphan_bulk_trainer',
+            sessionId: 'missing_session',
+            time: 7000,
+            penalty: null,
+            timestamp: 9000,
+            trainerCase: { trainerId: 'pll', caseId: 'T' },
+        };
+        const orphanRes = await dbMod.commitBulkSessionChanges([
+            {
+                kind: 'replace',
+                sessionId: 'missing_session',
+                solves: [orphanTrainerSolve],
+                expectedStorageRevision: 0,
+                startIndex: 0,
+                sorted: true,
+            },
+            {
+                kind: 'replace',
+                sessionId: 'missing_session_fallback',
+                solves: [orphanTrainerSolve],
+                expectedStorageRevision: 2,
+                fallbackIncomingSolves: [{ ...orphanTrainerSolve, sessionId: 'missing_session_fallback' }],
+            },
+            {
+                kind: 'mergeIntoUnloaded',
+                sessionId: 'missing_session_unloaded',
+                incomingSolves: [{ ...orphanTrainerSolve, sessionId: 'missing_session_unloaded' }],
+            },
+        ]);
+        assert.equal(orphanRes.revisions.missing_session, null);
+        assert.equal(orphanRes.revisions.missing_session_fallback, null);
+        assert.equal(orphanRes.revisions.missing_session_unloaded, null);
+        assert.equal(
+            Array.from(stores.solveChunks.keys()).some((k) => k.startsWith('missing_session')),
+            false,
+            'deleted/missing sessions must never receive solveChunks',
+        );
+        assert.equal((await dbMod.getSolveDayEntries()).some((entry) => entry.id === orphanTrainerSolve.id), false);
+        assert.equal((await dbMod.getTrainerCaseSolves('pll')).some((solve) => solve.id === orphanTrainerSolve.id), false);
+
+        // 2. togglePenalty detects multi-tab revision jump, then bulkDeleteSolves preserves Tab 2's solve
+        await dbMod.commitBulkSessionChanges([
+            {
+                kind: 'replace',
+                sessionId: 's1',
+                solves: [
+                    { id: 'a', sessionId: 's1', time: 10000, penalty: null, timestamp: 1000 },
+                    { id: 'b', sessionId: 's1', time: 11000, penalty: null, timestamp: 2000 },
+                    { id: 'tab2_x', sessionId: 's1', time: 12500, penalty: null, timestamp: 4000 },
+                ],
+                startIndex: 0,
+                sorted: true,
+            },
+        ]);
+        await dbMod.addSolve({ id: 'tab2_y', sessionId: 's1', time: 13000, penalty: null, timestamp: 4500 });
+        sm.togglePenalty('a', '+2');
+        await sm.waitForPendingSolvePersistence();
+        assert.equal(sm.getActiveSession().storageDiverged, true, 'togglePenalty must flag storageDiverged on revision jump');
+
+        const deletedCount = await sm.bulkDeleteSolves(['b', 'c']);
+        assert.equal(deletedCount, 2);
+        const s1AfterBulkDelete = await dbMod.getSolvesBySession('s1');
+        assert.deepEqual(
+            s1AfterBulkDelete.map((s) => s.id),
+            ['a', 'tab2_x', 'tab2_y'],
+            'bulkDeleteSolves after togglePenalty divergence must preserve Tab 2 solves',
+        );
+        assert.equal(s1AfterBulkDelete.find((s) => s.id === 'a')?.penalty, '+2');
+
+        // 3. moveSolve into unloaded target (mergeIntoUnloaded) and bulkMoveSolves into loaded target
+        // s2 is unloaded right now (solvesLoaded === false, solveCount === 1)
+        const localMove1 = sm.addSolve(8800, "R U R'");
+        await sm.waitForPendingSolvePersistence();
+        assert.equal(sm.getSessionById('s2').solvesLoaded, false);
+        await sm.moveSolve(localMove1.id, 's2');
+        assert.deepEqual(
+            (await dbMod.getSolvesBySession('s2')).map((s) => s.id),
+            ['t2_1', localMove1.id],
+        );
+
+        // Ensure s3 is loaded, then bulkMoveSolves into loaded s3 while Tab 2 also wrote to s3
+        await sm.ensureSessionSolvesLoaded('s3');
+        await dbMod.addSolve({ id: 'tab2_s3', sessionId: 's3', time: 17000, penalty: null, timestamp: 5000 });
+        const localMove2 = sm.addSolve(8900, "U R U'");
+        const localMove3 = sm.addSolve(9050, "F R F'");
+        await sm.waitForPendingSolvePersistence();
+
+        const movedCount = await sm.bulkMoveSolves([localMove2.id, localMove3.id], 's3');
+        assert.equal(movedCount, 2);
+        assert.deepEqual(
+            (await dbMod.getSolvesBySession('s3')).map((s) => s.id),
+            ['t3_1', 'tab2_s3', localMove2.id, localMove3.id],
+            'bulkMoveSolves into diverged loaded target must merge without dropping Tab 2 solves',
+        );
+
+        // 4. bulkMoveSolves when target session was deleted in IDB by another tab must not write orphaned chunks
+        stores.sessions.delete('s2');
+        stores.solveChunks.delete('s2\u00000000000000');
+        const localMoveToDeleted = sm.addSolve(9150, "L U L'");
+        await sm.waitForPendingSolvePersistence();
+        await sm.bulkMoveSolves([localMoveToDeleted.id], 's2');
+        assert.equal(
+            Array.from(stores.solveChunks.keys()).some((k) => k.startsWith('s2\u0000')),
+            false,
+            'moving into a session deleted in another tab must leave zero orphaned solveChunks',
+        );
+
+        // 5. Rapid setActiveSession switches (s1 -> s2_live -> s3) must not apply stale s2_live context
+        stores.sessions.set('s2', {
+            id: 's2',
+            name: 'S2',
+            createdAt: 2,
+            order: 1,
+            scrambleType: '333',
+            settings: { multiPhaseCount: 2 },
+            solveCount: 0,
+            storageRevision: 1,
+            chunksCanonical: true,
+        });
+        const emittedSessionChanges = [];
+        sm.on('sessionChanged', (id) => emittedSessionChanges.push(id));
+
+        const releaseWrite = armWritePause();
+        sm.addSolve(9200, "R' U' R");
+        const switchToS2 = sm.setActiveSession('s2');
+        const switchToS3 = sm.setActiveSession('s3');
+        releaseWrite();
+        await Promise.all([switchToS2, switchToS3]);
+
+        assert.equal(sm.getActiveSessionId(), 's3');
+        assert.deepEqual(emittedSessionChanges, ['s3']);
+        assert.equal(settingsMod.settings.get('multiPhaseCount'), 4);
+    } finally {
+        fakeDb.onversionchange?.();
+        globalThis.indexedDB = prevIndexedDB;
+        globalThis.IDBKeyRange = prevIDBKeyRange;
+        globalThis.localStorage = prevLocalStorage;
+        globalThis.document = prevDocument;
+    }
+});
+
+test('app.js initializes custom theme background image eagerly during init() rather than deferring to lazy settings panel', () => {
+    const appSource = fs.readFileSync(path.resolve(__dirname, '../js/app.js'), 'utf8');
+    const initStart = appSource.indexOf('async function init() {');
+    const initEnd = appSource.indexOf('\nfunction ', initStart + 1);
+    const initBody = appSource.slice(initStart, initEnd);
+
+    assert.ok(initBody.includes('initThemeBackgroundImage();'), 'init() must call initThemeBackgroundImage() eagerly');
+    assert.ok(appSource.indexOf('const reconcileBackgroundImageState = async') < appSource.indexOf('function initSettingsPanel()'), 'reconcileBackgroundImageState must be defined outside initSettingsPanel()');
+    assert.ok(appSource.indexOf('const applyBackgroundImage = ()') < appSource.indexOf('function initSettingsPanel()'), 'applyBackgroundImage must be defined outside initSettingsPanel()');
+});

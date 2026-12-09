@@ -1237,7 +1237,7 @@ function _mergeSortedSolvesWithDiff(existing, incoming) {
     };
 }
 
-function _writeSessionChunksFromIndexInTransaction(
+async function _writeSessionChunksFromIndexInTransaction(
     sessionStore,
     chunkStore,
     sessionId,
@@ -1250,6 +1250,16 @@ function _writeSessionChunksFromIndexInTransaction(
         onProgress = null,
     } = {},
 ) {
+    const session = existingSession !== undefined
+        ? existingSession
+        : await _requestToPromise(sessionStore.get(sessionId));
+    if (!session) {
+        return {
+            storageRevision: null,
+            chunksCanonical: false,
+        };
+    }
+
     const normalizedSolves = Array.isArray(solves) ? solves : [];
     const wasAlreadySorted = sorted || _isSortedByTimestamp(normalizedSolves);
     const orderedSolves = wasAlreadySorted
@@ -1299,29 +1309,18 @@ function _writeSessionChunksFromIndexInTransaction(
         track(chunkStore.delete(_chunkTailRange(sessionId, nextChunkCount)));
     }
 
-    const sessionPromise = existingSession !== undefined
-        ? Promise.resolve(existingSession)
-        : _requestToPromise(sessionStore.get(sessionId));
-
-    return sessionPromise.then((session) => {
-        const nextRevision = _getStorageRevision(session) + 1;
-        const nextChunksCanonical = startChunkIndex === 0
-            ? true
-            : (typeof session?.chunksCanonical === 'boolean' ? session.chunksCanonical : undefined);
-        if (session) {
-            track(sessionStore.put(_normalizeSessionForStorage(session, totalSolves, {
-                storageRevision: nextRevision,
-                chunksCanonical: nextChunksCanonical,
-            })));
-        } else {
-            completedWork += 1;
-            _emitProgress(onProgress, { completedWork, totalWork });
-        }
-        return {
-            storageRevision: nextRevision,
-            chunksCanonical: nextChunksCanonical === true,
-        };
-    });
+    const nextRevision = _getStorageRevision(session) + 1;
+    const nextChunksCanonical = startChunkIndex === 0
+        ? true
+        : (typeof session?.chunksCanonical === 'boolean' ? session.chunksCanonical : undefined);
+    track(sessionStore.put(_normalizeSessionForStorage(session, totalSolves, {
+        storageRevision: nextRevision,
+        chunksCanonical: nextChunksCanonical,
+    })));
+    return {
+        storageRevision: nextRevision,
+        chunksCanonical: nextChunksCanonical === true,
+    };
 }
 
 async function _mergeSolvesIntoSessionInTransaction(
@@ -1339,6 +1338,12 @@ async function _mergeSolvesIntoSessionInTransaction(
     const session = existingSession !== undefined
         ? existingSession
         : await _requestToPromise(sessionStore.get(sessionId));
+    if (!session) {
+        return {
+            storageRevision: null,
+            chunksCanonical: false,
+        };
+    }
 
     if (incoming.length === 0) {
         return {
@@ -1473,6 +1478,11 @@ export async function commitBulkSessionChanges(operations, { onProgress = null }
 
         if (op.kind === 'replace') {
             const existingSession = await _requestToPromise(sessionStore.get(op.sessionId));
+            if (!existingSession) {
+                revisions[op.sessionId] = null;
+                completedOps += 1;
+                continue;
+            }
             const dbRevision = _getStorageRevision(existingSession);
             const dbCount = Number.isFinite(existingSession?.solveCount)
                 ? Math.max(0, Math.floor(existingSession.solveCount))

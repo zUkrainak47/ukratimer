@@ -7070,6 +7070,7 @@ async function init() {
     populateScrambleTypeMenus();
     void preloadScrambleEngines();
     await sessionInitPromise;
+    initThemeBackgroundImage();
     await syncScrambleTypeWithActiveSession();
     const shouldLoadInitialScramble = !syncInitialScrambleUI();
     if (shouldLoadInitialScramble) {
@@ -15492,6 +15493,231 @@ function initSearchMenu() {
     });
 }
 
+// ──── Custom Theme Background Image ────
+const USER_ASSET_CACHE_NAME = 'ukratimer-user-assets-v1';
+const THEME_BACKGROUND_UPLOAD_PATH_PREFIX = './cached-assets/theme-background-upload-';
+let hasCachedBackgroundUpload = false;
+let liveBackgroundUploadPreviewUrl = '';
+let liveBackgroundUploadPreviewThemeId = '';
+let syncThemeBackgroundImageUICallback = null;
+let _themeBackgroundImageInitialized = false;
+
+const normalizeBackgroundImageSource = (value) => (
+    value === 'upload' || value === 'link' || value === 'none' ? value : 'none'
+);
+
+const normalizeThemeBackgroundSettings = (value) => {
+    const url = typeof value?.url === 'string' ? value.url.trim() : '';
+    const source = normalizeBackgroundImageSource(value?.source || (url ? 'link' : 'none'));
+    return {
+        source: source === 'link' && !url ? 'none' : source,
+        url,
+        overlayColor: decomposeThemeColor(value?.overlayColor, DEFAULTS.backgroundImageOverlayColor).css,
+    };
+};
+
+const createDefaultThemeBackgroundSettings = () => ({
+    source: 'none',
+    url: '',
+    overlayColor: DEFAULTS.backgroundImageOverlayColor,
+});
+
+const getThemeUploadCacheUrl = (themeId) => new URL(`${THEME_BACKGROUND_UPLOAD_PATH_PREFIX}${themeId}`, window.location.href).toString();
+
+const getThemeBackgroundSettings = (themeId = settings.get('theme')) => {
+    if (!isCustomThemeId(themeId)) return createDefaultThemeBackgroundSettings();
+    const customThemeBackgrounds = settings.get('customThemeBackgrounds');
+    return normalizeThemeBackgroundSettings(customThemeBackgrounds[themeId]);
+};
+
+const getBackgroundImageSource = (themeId = settings.get('theme')) => getThemeBackgroundSettings(themeId).source;
+
+const getSavedBackgroundImageUrl = (themeId = settings.get('theme')) => getThemeBackgroundSettings(themeId).url;
+
+const getBackgroundImageOverlayColor = (themeId = settings.get('theme')) => getThemeBackgroundSettings(themeId).overlayColor;
+
+const hasAvailableBackgroundUpload = (themeId = settings.get('theme')) => (
+    (liveBackgroundUploadPreviewThemeId === themeId && Boolean(liveBackgroundUploadPreviewUrl))
+    || hasCachedBackgroundUpload
+);
+
+const openUserAssetCache = async () => {
+    if (!('caches' in window)) return null;
+    try {
+        return await caches.open(USER_ASSET_CACHE_NAME);
+    } catch (error) {
+        console.warn('Could not open user asset cache:', error);
+        return null;
+    }
+};
+
+const refreshCachedBackgroundUploadState = async (themeId = settings.get('theme')) => {
+    if (!isCustomThemeId(themeId)) {
+        hasCachedBackgroundUpload = false;
+        return false;
+    }
+    const cache = await openUserAssetCache();
+    hasCachedBackgroundUpload = cache ? Boolean(await cache.match(getThemeUploadCacheUrl(themeId))) : false;
+    return hasCachedBackgroundUpload;
+};
+
+const cacheUploadedBackgroundImage = async (themeId, file) => {
+    const cache = await openUserAssetCache();
+    if (!cache || !isCustomThemeId(themeId)) return false;
+
+    const headers = new Headers();
+    if (file.type) {
+        headers.set('Content-Type', file.type);
+    }
+    await cache.put(getThemeUploadCacheUrl(themeId), new Response(file, { headers }));
+    hasCachedBackgroundUpload = true;
+    return true;
+};
+
+const clearLiveBackgroundUploadPreview = () => {
+    if (!liveBackgroundUploadPreviewUrl) return;
+    URL.revokeObjectURL(liveBackgroundUploadPreviewUrl);
+    liveBackgroundUploadPreviewUrl = '';
+    liveBackgroundUploadPreviewThemeId = '';
+};
+
+const clearCachedBackgroundUpload = async (themeId) => {
+    if (liveBackgroundUploadPreviewThemeId === themeId) {
+        clearLiveBackgroundUploadPreview();
+    }
+    const cache = await openUserAssetCache();
+    if (!cache || !isCustomThemeId(themeId)) {
+        hasCachedBackgroundUpload = false;
+        return false;
+    }
+
+    await cache.delete(getThemeUploadCacheUrl(themeId));
+    hasCachedBackgroundUpload = false;
+    return true;
+};
+
+const restoreCachedBackgroundUploadPreview = async (themeId) => {
+    const cache = await openUserAssetCache();
+    if (!cache || !isCustomThemeId(themeId)) return false;
+
+    const response = await cache.match(getThemeUploadCacheUrl(themeId));
+    if (!response) return false;
+
+    const blob = await response.blob();
+    if (!blob || !blob.size) return false;
+
+    if (liveBackgroundUploadPreviewThemeId === themeId && liveBackgroundUploadPreviewUrl) {
+        return true;
+    }
+
+    clearLiveBackgroundUploadPreview();
+    liveBackgroundUploadPreviewUrl = URL.createObjectURL(blob);
+    liveBackgroundUploadPreviewThemeId = themeId;
+    return true;
+};
+
+const cacheLinkedBackgroundImage = async (url) => {
+    const cache = await openUserAssetCache();
+    if (!cache) return false;
+
+    const request = new Request(url, { mode: 'no-cors' });
+    const response = await fetch(request);
+    if (!response || (!response.ok && response.type !== 'opaque')) {
+        throw new Error('background-image-fetch-failed');
+    }
+
+    await cache.put(request, response.clone());
+    return true;
+};
+
+const getEffectiveBackgroundImageUrl = (themeId = settings.get('theme')) => {
+    const source = getBackgroundImageSource(themeId);
+    if (source === 'upload') {
+        if (liveBackgroundUploadPreviewThemeId === themeId && liveBackgroundUploadPreviewUrl) {
+            return liveBackgroundUploadPreviewUrl;
+        }
+        return getThemeUploadCacheUrl(themeId);
+    }
+    if (source === 'link') return getSavedBackgroundImageUrl(themeId);
+    return '';
+};
+
+const applyBackgroundImage = () => {
+    const effectiveUrl = getEffectiveBackgroundImageUrl();
+    const overlayColor = getBackgroundImageOverlayColor();
+    document.documentElement.style.setProperty(
+        '--app-background-image',
+        effectiveUrl ? `url(${JSON.stringify(effectiveUrl)})` : 'none',
+    );
+    document.documentElement.style.setProperty(
+        '--app-background-overlay-layer',
+        effectiveUrl ? `linear-gradient(${overlayColor}, ${overlayColor})` : 'none',
+    );
+};
+
+const reconcileBackgroundImageState = async () => {
+    const currentTheme = settings.get('theme');
+    if (!isCustomThemeId(currentTheme) || getBackgroundImageSource(currentTheme) !== 'upload') {
+        applyBackgroundImage();
+    }
+    await refreshCachedBackgroundUploadState(currentTheme);
+    if (settings.get('theme') !== currentTheme) return;
+
+    const backgroundSettings = getThemeBackgroundSettings(currentTheme);
+    if (backgroundSettings.source !== 'upload' || liveBackgroundUploadPreviewThemeId !== currentTheme) {
+        clearLiveBackgroundUploadPreview();
+    }
+    if (!isCustomThemeId(currentTheme)) {
+        applyBackgroundImage();
+        syncThemeBackgroundImageUICallback?.();
+        return;
+    }
+
+    if (backgroundSettings.source === 'upload' && !hasCachedBackgroundUpload) {
+        const nextCustomThemeBackgrounds = settings.get('customThemeBackgrounds');
+        nextCustomThemeBackgrounds[currentTheme] = {
+            ...backgroundSettings,
+            source: 'none',
+        };
+        settings.set('customThemeBackgrounds', nextCustomThemeBackgrounds);
+        return;
+    }
+
+    if (backgroundSettings.source === 'upload' && hasCachedBackgroundUpload) {
+        await restoreCachedBackgroundUploadPreview(currentTheme);
+        if (settings.get('theme') !== currentTheme) return;
+    }
+
+    if (backgroundSettings.source === 'link' && !backgroundSettings.url) {
+        const nextCustomThemeBackgrounds = settings.get('customThemeBackgrounds');
+        nextCustomThemeBackgrounds[currentTheme] = {
+            ...backgroundSettings,
+            source: 'none',
+        };
+        settings.set('customThemeBackgrounds', nextCustomThemeBackgrounds);
+        return;
+    }
+
+    applyBackgroundImage();
+    syncThemeBackgroundImageUICallback?.();
+};
+
+function initThemeBackgroundImage() {
+    if (_themeBackgroundImageInitialized) return;
+    _themeBackgroundImageInitialized = true;
+
+    settings.on('change', (key) => {
+        if (key === 'theme' || key === 'customThemeBackgrounds') {
+            void reconcileBackgroundImageState();
+        }
+    });
+    settings.on('reset', () => {
+        clearLiveBackgroundUploadPreview();
+        void reconcileBackgroundImageState();
+    });
+    void reconcileBackgroundImageState();
+}
+
 // ──── Settings Panel ────
 function initSettingsPanel() {
     settingsOverlayEl = document.getElementById('settings-overlay');
@@ -15535,8 +15761,6 @@ function initSettingsPanel() {
     const THEME_UNDO_LIMIT = 50;
     const THEME_EDIT_COMMIT_DELAY_MS = 220;
     const THEME_LIVE_EDIT_DEBOUNCE_MS = 42;
-    const USER_ASSET_CACHE_NAME = 'ukratimer-user-assets-v1';
-    const THEME_BACKGROUND_UPLOAD_PATH_PREFIX = './cached-assets/theme-background-upload-';
     let themeUndoThemeId = null;
     let themeUndoStack = [];
     let themeRedoStack = [];
@@ -15544,9 +15768,6 @@ function initSettingsPanel() {
     let themeEditCommitTimer = 0;
     let isApplyingThemeUndo = false;
     let themeBackgroundImageModeOverride = '';
-    let hasCachedBackgroundUpload = false;
-    let liveBackgroundUploadPreviewUrl = '';
-    let liveBackgroundUploadPreviewThemeId = '';
     const themeColorDebounceTimers = new Map();
     const simpleThemeColorDebounceTimers = new Map();
     let themeBackgroundOverlayDebounceTimer = 0;
@@ -15979,159 +16200,6 @@ function initSettingsPanel() {
         return customThemeBases[themeId] === THEME_OLED_ID ? THEME_OLED_ID : THEME_DEFAULT_ID;
     };
 
-    const normalizeBackgroundImageSource = (value) => (
-        value === 'upload' || value === 'link' || value === 'none' ? value : 'none'
-    );
-
-    const normalizeThemeBackgroundSettings = (value) => {
-        const url = typeof value?.url === 'string' ? value.url.trim() : '';
-        const source = normalizeBackgroundImageSource(value?.source || (url ? 'link' : 'none'));
-        return {
-            source: source === 'link' && !url ? 'none' : source,
-            url,
-            overlayColor: decomposeThemeColor(value?.overlayColor, DEFAULTS.backgroundImageOverlayColor).css,
-        };
-    };
-
-    const createDefaultThemeBackgroundSettings = () => ({
-        source: 'none',
-        url: '',
-        overlayColor: DEFAULTS.backgroundImageOverlayColor,
-    });
-
-    const getThemeUploadCacheUrl = (themeId) => new URL(`${THEME_BACKGROUND_UPLOAD_PATH_PREFIX}${themeId}`, window.location.href).toString();
-
-    const getThemeBackgroundSettings = (themeId = settings.get('theme')) => {
-        if (!isCustomThemeId(themeId)) return createDefaultThemeBackgroundSettings();
-        const customThemeBackgrounds = settings.get('customThemeBackgrounds');
-        return normalizeThemeBackgroundSettings(customThemeBackgrounds[themeId]);
-    };
-
-    const getBackgroundImageSource = (themeId = settings.get('theme')) => getThemeBackgroundSettings(themeId).source;
-
-    const getSavedBackgroundImageUrl = (themeId = settings.get('theme')) => getThemeBackgroundSettings(themeId).url;
-
-    const getBackgroundImageOverlayColor = (themeId = settings.get('theme')) => getThemeBackgroundSettings(themeId).overlayColor;
-
-    const hasAvailableBackgroundUpload = (themeId = settings.get('theme')) => (
-        (liveBackgroundUploadPreviewThemeId === themeId && Boolean(liveBackgroundUploadPreviewUrl))
-        || hasCachedBackgroundUpload
-    );
-
-    const openUserAssetCache = async () => {
-        if (!('caches' in window)) return null;
-        try {
-            return await caches.open(USER_ASSET_CACHE_NAME);
-        } catch (error) {
-            console.warn('Could not open user asset cache:', error);
-            return null;
-        }
-    };
-
-    const refreshCachedBackgroundUploadState = async (themeId = settings.get('theme')) => {
-        if (!isCustomThemeId(themeId)) {
-            hasCachedBackgroundUpload = false;
-            return false;
-        }
-        const cache = await openUserAssetCache();
-        hasCachedBackgroundUpload = cache ? Boolean(await cache.match(getThemeUploadCacheUrl(themeId))) : false;
-        return hasCachedBackgroundUpload;
-    };
-
-    const cacheUploadedBackgroundImage = async (themeId, file) => {
-        const cache = await openUserAssetCache();
-        if (!cache || !isCustomThemeId(themeId)) return false;
-
-        const headers = new Headers();
-        if (file.type) {
-            headers.set('Content-Type', file.type);
-        }
-        await cache.put(getThemeUploadCacheUrl(themeId), new Response(file, { headers }));
-        hasCachedBackgroundUpload = true;
-        return true;
-    };
-
-    const clearLiveBackgroundUploadPreview = () => {
-        if (!liveBackgroundUploadPreviewUrl) return;
-        URL.revokeObjectURL(liveBackgroundUploadPreviewUrl);
-        liveBackgroundUploadPreviewUrl = '';
-        liveBackgroundUploadPreviewThemeId = '';
-    };
-
-    const clearCachedBackgroundUpload = async (themeId) => {
-        if (liveBackgroundUploadPreviewThemeId === themeId) {
-            clearLiveBackgroundUploadPreview();
-        }
-        const cache = await openUserAssetCache();
-        if (!cache || !isCustomThemeId(themeId)) {
-            hasCachedBackgroundUpload = false;
-            return false;
-        }
-
-        await cache.delete(getThemeUploadCacheUrl(themeId));
-        hasCachedBackgroundUpload = false;
-        return true;
-    };
-
-    const restoreCachedBackgroundUploadPreview = async (themeId) => {
-        const cache = await openUserAssetCache();
-        if (!cache || !isCustomThemeId(themeId)) return false;
-
-        const response = await cache.match(getThemeUploadCacheUrl(themeId));
-        if (!response) return false;
-
-        const blob = await response.blob();
-        if (!blob || !blob.size) return false;
-
-        if (liveBackgroundUploadPreviewThemeId === themeId && liveBackgroundUploadPreviewUrl) {
-            return true;
-        }
-
-        clearLiveBackgroundUploadPreview();
-        liveBackgroundUploadPreviewUrl = URL.createObjectURL(blob);
-        liveBackgroundUploadPreviewThemeId = themeId;
-        return true;
-    };
-
-    const cacheLinkedBackgroundImage = async (url) => {
-        const cache = await openUserAssetCache();
-        if (!cache) return false;
-
-        const request = new Request(url, { mode: 'no-cors' });
-        const response = await fetch(request);
-        if (!response || (!response.ok && response.type !== 'opaque')) {
-            throw new Error('background-image-fetch-failed');
-        }
-
-        await cache.put(request, response.clone());
-        return true;
-    };
-
-    const getEffectiveBackgroundImageUrl = (themeId = settings.get('theme')) => {
-        const source = getBackgroundImageSource(themeId);
-        if (source === 'upload') {
-            if (liveBackgroundUploadPreviewThemeId === themeId && liveBackgroundUploadPreviewUrl) {
-                return liveBackgroundUploadPreviewUrl;
-            }
-            return getThemeUploadCacheUrl(themeId);
-        }
-        if (source === 'link') return getSavedBackgroundImageUrl(themeId);
-        return '';
-    };
-
-    const applyBackgroundImage = () => {
-        const effectiveUrl = getEffectiveBackgroundImageUrl();
-        const overlayColor = getBackgroundImageOverlayColor();
-        document.documentElement.style.setProperty(
-            '--app-background-image',
-            effectiveUrl ? `url(${JSON.stringify(effectiveUrl)})` : 'none',
-        );
-        document.documentElement.style.setProperty(
-            '--app-background-overlay-layer',
-            effectiveUrl ? `linear-gradient(${overlayColor}, ${overlayColor})` : 'none',
-        );
-    };
-
     const syncBackgroundImageOverlayUI = () => {
         const currentTheme = settings.get('theme');
         const shouldShow = Boolean(getEffectiveBackgroundImageUrl(currentTheme));
@@ -16199,48 +16267,7 @@ function initSettingsPanel() {
                                 : 'No custom background image is active.';
         }
     };
-
-    const reconcileBackgroundImageState = async () => {
-        const currentTheme = settings.get('theme');
-        await refreshCachedBackgroundUploadState(currentTheme);
-
-        const backgroundSettings = getThemeBackgroundSettings(currentTheme);
-        if (backgroundSettings.source !== 'upload' || liveBackgroundUploadPreviewThemeId !== currentTheme) {
-            clearLiveBackgroundUploadPreview();
-        }
-        if (!isCustomThemeId(currentTheme)) {
-            applyBackgroundImage();
-            syncThemeBackgroundImageUI();
-            return;
-        }
-
-        if (backgroundSettings.source === 'upload' && !hasCachedBackgroundUpload) {
-            const nextCustomThemeBackgrounds = settings.get('customThemeBackgrounds');
-            nextCustomThemeBackgrounds[currentTheme] = {
-                ...backgroundSettings,
-                source: 'none',
-            };
-            settings.set('customThemeBackgrounds', nextCustomThemeBackgrounds);
-            return;
-        }
-
-        if (backgroundSettings.source === 'upload' && hasCachedBackgroundUpload) {
-            await restoreCachedBackgroundUploadPreview(currentTheme);
-        }
-
-        if (backgroundSettings.source === 'link' && !backgroundSettings.url) {
-            const nextCustomThemeBackgrounds = settings.get('customThemeBackgrounds');
-            nextCustomThemeBackgrounds[currentTheme] = {
-                ...backgroundSettings,
-                source: 'none',
-            };
-            settings.set('customThemeBackgrounds', nextCustomThemeBackgrounds);
-            return;
-        }
-
-        applyBackgroundImage();
-        syncThemeBackgroundImageUI();
-    };
+    syncThemeBackgroundImageUICallback = syncThemeBackgroundImageUI;
 
     const pickThemeImageFile = async () => {
         if (window.showOpenFilePicker) {
@@ -17420,10 +17447,6 @@ function initSettingsPanel() {
     settings.on('change', (key) => {
         if (key === 'theme') {
             themeBackgroundImageModeOverride = '';
-            void reconcileBackgroundImageState();
-        }
-        if (key === 'customThemeBackgrounds') {
-            void reconcileBackgroundImageState();
         }
         if (key !== 'theme' && key !== 'customThemes' && key !== 'customThemeBases' && key !== 'customThemeBackgrounds') return;
         updateThemeSettingsUI();
@@ -17432,8 +17455,6 @@ function initSettingsPanel() {
     });
     settings.on('reset', () => {
         themeBackgroundImageModeOverride = '';
-        clearLiveBackgroundUploadPreview();
-        void reconcileBackgroundImageState();
         updateThemeSettingsUI();
         refreshTimeDistributionTheme();
     });
@@ -17446,7 +17467,8 @@ function initSettingsPanel() {
         syncSettingsGroupCollapseUI();
         syncSettingsRowSeparators();
     });
-    void reconcileBackgroundImageState();
+    initThemeBackgroundImage();
+    syncThemeBackgroundImageUI();
 
     // Hide UI toggle
     const hideUIToggle = document.getElementById('setting-hide-ui');
