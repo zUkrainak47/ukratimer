@@ -1653,9 +1653,12 @@ test('commitBulkSessionChanges skips deleted sessions without orphaned solveChun
 
         const movedCount = await sm.bulkMoveSolves([localMove2.id, localMove3.id], 's3');
         assert.equal(movedCount, 2);
+        const expectedMovedIds = [localMove2, localMove3]
+            .sort((x, y) => (x.timestamp - y.timestamp) || (x.id < y.id ? -1 : x.id > y.id ? 1 : 0))
+            .map((s) => s.id);
         assert.deepEqual(
             (await dbMod.getSolvesBySession('s3')).map((s) => s.id),
-            ['t3_1', 'tab2_s3', localMove2.id, localMove3.id],
+            ['t3_1', 'tab2_s3', ...expectedMovedIds],
             'bulkMoveSolves into diverged loaded target must merge without dropping Tab 2 solves',
         );
 
