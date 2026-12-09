@@ -612,7 +612,7 @@ export async function updateSession(session) {
         : null;
     if (!existingSession) {
         await _txComplete(tx);
-        return;
+        return false;
     }
     let preservedSolveCount = null;
 
@@ -634,7 +634,8 @@ export async function updateSession(session) {
     }
 
     sessionStore.put(normalizedSession);
-    return _txComplete(tx);
+    await _txComplete(tx);
+    return true;
 }
 
 export async function deleteSession(sessionId) {
@@ -828,7 +829,7 @@ export async function addSolve(solve) {
     return { storageRevision: nextRevision, rebuilt: false };
 }
 
-export async function updateSolve(solve, { solveIndex = null } = {}) {
+export async function updateSolve(solve, { solveIndex = null, changedFields = null } = {}) {
     const sessionId = typeof solve?.sessionId === 'string' && solve.sessionId ? solve.sessionId : '';
     if (!solve?.id || !sessionId) return { storageRevision: null };
 
@@ -843,6 +844,14 @@ export async function updateSolve(solve, { solveIndex = null } = {}) {
     const sessionStore = tx.objectStore('sessions');
     const chunkStore = tx.objectStore('solveChunks');
     let updated = false;
+    const mergeUpdate = (existing) => {
+        if (!Array.isArray(changedFields)) return storedSolve;
+        const next = { ...existing };
+        for (const field of changedFields) {
+            if (field === 'penalty' || field === 'comment') next[field] = storedSolve[field];
+        }
+        return next;
+    };
 
     // Fast O(1) single-chunk lookup when caller provides solveIndex
     if (Number.isInteger(solveIndex) && solveIndex >= 0) {
@@ -854,7 +863,7 @@ export async function updateSolve(solve, { solveIndex = null } = {}) {
                 ? expectedOffset
                 : targetChunk.solves.findIndex((entry) => entry?.id === storedSolve.id);
             if (hitIndex !== -1) {
-                targetChunk.solves[hitIndex] = storedSolve;
+                targetChunk.solves[hitIndex] = mergeUpdate(targetChunk.solves[hitIndex]);
                 chunkStore.put(targetChunk);
                 updated = true;
             }
@@ -867,7 +876,7 @@ export async function updateSolve(solve, { solveIndex = null } = {}) {
         for (const chunk of chunks) {
             const index = (Array.isArray(chunk.solves) ? chunk.solves : []).findIndex((entry) => entry?.id === storedSolve.id);
             if (index === -1) continue;
-            chunk.solves[index] = storedSolve;
+            chunk.solves[index] = mergeUpdate(chunk.solves[index]);
             chunkStore.put(chunk);
             updated = true;
             break;
@@ -1205,6 +1214,10 @@ export async function replaceAllData(sessions, solves, { onProgress = null } = {
         });
     };
 
+    // Keep revisions increasing across imports so an already-open tab cannot
+    // mistake replacement data for the snapshot it originally loaded.
+    const previousSessions = await _getAllFromStore(sessionStore);
+    const previousRevisions = new Map(previousSessions.map((session) => [session.id, _getStorageRevision(session)]));
     emitProgress('clearing');
     await _requestToPromise(sessionStore.clear());
     await _requestToPromise(chunkStore.clear());
@@ -1216,7 +1229,7 @@ export async function replaceAllData(sessions, solves, { onProgress = null } = {
     normalizedSessions.forEach((session) => {
         const solveCount = solvesBySessionId.get(session.id)?.length || 0;
         const request = sessionStore.put(_normalizeSessionForStorage(session, solveCount, {
-            storageRevision: 0,
+            storageRevision: (previousRevisions.get(session.id) ?? 0) + 1,
             chunksCanonical: true,
         }));
         request.onsuccess = () => {
@@ -1521,8 +1534,8 @@ async function _mergeSolvesIntoSessionInTransaction(
 
 /**
  * Commit one or more session solve-list changes in a single IndexedDB transaction,
- * rewriting ONLY chunks at or after each session's first changed solve index
- * whenever on-disk chunk order and session revision are verified to match.
+ * rewriting only the changed chunk tail. Deletes and moves are applied to the
+ * current stored solves: older app versions can write without bumping revisions.
  *
  * Each entry in `operations`:
  * - `{ kind: 'replace', sessionId, solves, startIndex?, sorted?, allowPrefixReuse?, expectedStorageRevision?, expectedPreviousCount?, fallbackDeletedIds?, fallbackIncomingSolves? }`
@@ -1541,6 +1554,13 @@ export async function commitBulkSessionChanges(operations, { onProgress = null, 
     let completedOps = 0;
     const revisions = {};
     const fallbackUsed = {};
+    const hasTransfers = validOps.some((op) => op.kind === 'mergeIntoUnloaded' || Array.isArray(op.fallbackIncomingSolves));
+    const movedSolvesById = new Map();
+    const latestIncoming = (solves, sessionId) => (Array.isArray(solves) ? solves : []).map((solve) => (
+        movedSolvesById.has(solve.id)
+            ? { ...movedSolvesById.get(solve.id), sessionId }
+            : solve
+    ));
 
     if (requireAllSessions) {
         // Check both sides of a move under the same transaction lock before
@@ -1569,18 +1589,7 @@ export async function commitBulkSessionChanges(operations, { onProgress = null, 
                 completedOps += 1;
                 continue;
             }
-            const dbRevision = _getStorageRevision(existingSession);
-            const dbCount = Number.isFinite(existingSession?.solveCount)
-                ? Math.max(0, Math.floor(existingSession.solveCount))
-                : null;
-            const revisionMismatch = op.expectedStorageRevision != null
-                && dbRevision !== op.expectedStorageRevision;
-            const countMismatch = op.expectedPreviousCount != null
-                && dbCount !== null
-                && dbCount !== op.expectedPreviousCount;
-            const isStale = Boolean(op.forceFallback) || revisionMismatch || countMismatch;
-
-            if (isStale && Array.isArray(op.fallbackDeletedIds)) {
+            if (Array.isArray(op.fallbackDeletedIds)) {
                 fallbackUsed[op.sessionId] = true;
                 const deleteIdSet = new Set(op.fallbackDeletedIds.filter(Boolean));
                 const existingChunks = await _getChunksFromStore(chunkStore, op.sessionId);
@@ -1593,6 +1602,7 @@ export async function commitBulkSessionChanges(operations, { onProgress = null, 
                 for (let i = 0; i < existingSolves.length; i += 1) {
                     if (deleteIdSet.has(existingSolves[i]?.id)) {
                         if (firstRemovedIndex === existingSolves.length) firstRemovedIndex = i;
+                        if (hasTransfers) movedSolvesById.set(existingSolves[i].id, existingSolves[i]);
                     } else {
                         remaining.push(existingSolves[i]);
                     }
@@ -1611,13 +1621,13 @@ export async function commitBulkSessionChanges(operations, { onProgress = null, 
                     },
                 );
                 revisions[op.sessionId] = result.storageRevision;
-            } else if (isStale && Array.isArray(op.fallbackIncomingSolves)) {
+            } else if (Array.isArray(op.fallbackIncomingSolves)) {
                 fallbackUsed[op.sessionId] = true;
                 const result = await _mergeSolvesIntoSessionInTransaction(
                     sessionStore,
                     chunkStore,
                     op.sessionId,
-                    op.fallbackIncomingSolves,
+                    latestIncoming(op.fallbackIncomingSolves, op.sessionId),
                     { existingSession, onProgress: reportOpProgress },
                 );
                 revisions[op.sessionId] = result.storageRevision;
@@ -1645,7 +1655,7 @@ export async function commitBulkSessionChanges(operations, { onProgress = null, 
                 sessionStore,
                 chunkStore,
                 op.sessionId,
-                op.incomingSolves,
+                latestIncoming(op.incomingSolves, op.sessionId),
                 { onProgress: reportOpProgress },
             );
             revisions[op.sessionId] = result.storageRevision;

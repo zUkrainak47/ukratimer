@@ -1021,7 +1021,7 @@ export function isDailyStreakModalOpen() {
 }
 
 export async function refreshDailyStreakModal() {
-    if (!isDailyStreakModalOpen()) return;
+    if (!isDailyStreakModalOpen() || _openPromise) return;
 
     try {
         const previousSelectedDayKey = _state.selectedDayKey;

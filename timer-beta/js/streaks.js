@@ -223,7 +223,9 @@ export class DailyStreakStore {
     constructor() {
         this._solves = new Map();
         this._solveDayKeys = new Map();
-        this._dayCounts = loadCachedDayCounts() || new Map();
+        const cachedDayCounts = loadCachedDayCounts();
+        this._dayCounts = cachedDayCounts || new Map();
+        this._hasDayCounts = cachedDayCounts !== null;
         this._solvesHydrated = false;
         this._dayEntriesLoaded = false;
         this._hydratePromise = null;
@@ -364,6 +366,7 @@ export class DailyStreakStore {
         this._dayCounts.clear();
         this._solvesHydrated = false;
         this._dayEntriesLoaded = true;
+        this._hasDayCounts = true;
         this._preInitMutations.length = 0;
 
         if (Array.isArray(entries)) {
@@ -386,6 +389,7 @@ export class DailyStreakStore {
         this._dayCounts.clear();
         this._solvesHydrated = true;
         this._dayEntriesLoaded = true;
+        this._hasDayCounts = true;
         this._preInitMutations.length = 0;
 
         if (Array.isArray(solves)) {
@@ -529,7 +533,8 @@ export class DailyStreakStore {
     }
 
     getState(goal, now = Date.now()) {
-        return computeDailyStreakStateFromDayCounts(this._dayCounts, goal, now);
+        const state = computeDailyStreakStateFromDayCounts(this._dayCounts, goal, now);
+        return { ...state, loading: !state.disabled && !this._hasDayCounts };
     }
 }
 

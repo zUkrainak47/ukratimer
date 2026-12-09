@@ -86,8 +86,18 @@ const LOCAL_PRECACHE_PATHS = [
     './resources/pwa-icon-192.png',
     './resources/pwa-icon-512.png',
     './resources/pwa-icon-180.png',
+    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhFq3-cXbKDO1w.woff2',
+    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhGq3-cXbKDO1w.woff2',
+    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhLq3-cXbKD.woff2',
+    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhPq3-cXbKDO1w.woff2',
+    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa0ZL7W0Q5n-wU.woff2',
     './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2',
+    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa25L7W0Q5n-wU.woff2',
+    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa2JL7W0Q5n-wU.woff2',
+    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPx3cwgknk-6nFg.woff2',
+    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPx7cwgknk-6nFg.woff2',
     './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2',
+    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxTcwgknk-6nFg.woff2',
 ];
 
 function resolveLocalUrl(path) {
@@ -113,22 +123,23 @@ async function networkFirstNavigation(request) {
         return response;
     } catch (error) {
         return (
-            await caches.match(request)
-            || await caches.match(resolveLocalUrl('./'))
-            || await caches.match(resolveLocalUrl('./index.html'))
+            await cache.match(request)
+            || await cache.match(resolveLocalUrl('./'))
+            || await cache.match(resolveLocalUrl('./index.html'))
+            || await caches.match(request)
         );
     }
 }
 
 async function cacheFirst(request, cacheName) {
-    const cached = await caches.match(request);
+    const cache = await caches.open(cacheName);
+    const cached = await cache.match(request) || await caches.match(request);
     if (cached) {
         return cached;
     }
 
     const response = await fetch(request);
     if (isCacheableResponse(response)) {
-        const cache = await caches.open(cacheName);
         await cache.put(request, response.clone());
     }
     return response;
@@ -175,9 +186,14 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
     event.waitUntil((async () => {
         const cacheNames = await caches.keys();
+        // Another window may still run an older build after this window reloads.
+        // Retain its lazy modules until a later activation with no other windows.
+        const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        const keepOlderAppAssets = windows.length > 1;
         await Promise.all(
             cacheNames
                 .filter((name) => name !== APP_CACHE_NAME && name !== RUNTIME_CACHE_NAME && name !== USER_ASSET_CACHE_NAME)
+                .filter((name) => !(keepOlderAppAssets && /^ukratimer-(app|runtime)-v/.test(name)))
                 .map((name) => caches.delete(name)),
         );
         await self.clients.claim();

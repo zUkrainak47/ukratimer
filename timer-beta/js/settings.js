@@ -1442,8 +1442,9 @@ class Settings extends EventEmitter {
         if (uniqueKeys.length === 0) return Promise.resolve();
 
         const activeSessionId = this._activeSessionId;
+        const clearState = {};
         return this._trackPendingSessionPersistence(
-            () => this._persistSessionScopePersistence(uniqueKeys, scope, { activeSessionId }),
+            () => this._persistSessionScopePersistence(uniqueKeys, scope, { activeSessionId, clearState }),
             'Failed to update session scope persistence:',
         );
     }

@@ -608,6 +608,33 @@ function initSaveRecoveryNotice() {
     render();
 }
 
+function initMissingSessionNotice() {
+    let notice = null;
+    const dismiss = () => {
+        notice?.remove();
+        notice = null;
+    };
+    sessionManager.on('sessionMissing', () => {
+        if (notice || sessionManager.getSolveSaveState().missingSession) return;
+        notice = document.createElement('div');
+        notice.className = 'save-recovery-notice';
+        notice.dataset.noTimerStart = 'true';
+        notice.setAttribute('role', 'alert');
+        const message = document.createElement('span');
+        message.textContent = 'This session was deleted in another tab. Choose another session or reload this page to refresh your session list.';
+        const close = document.createElement('button');
+        close.type = 'button';
+        close.textContent = 'Dismiss';
+        close.addEventListener('click', dismiss);
+        notice.append(message, close);
+        document.body.appendChild(notice);
+    });
+    sessionManager.on('sessionChanged', dismiss);
+    sessionManager.on('saveStateChanged', () => {
+        if (sessionManager.getSolveSaveState().missingSession) dismiss();
+    });
+}
+
 let _swUpdateToastWorker = null;
 let _swUpdateReloadPending = false;
 
@@ -729,9 +756,28 @@ async function registerServiceWorker() {
     try {
         const serviceWorkerUrl = new URL('../sw.js?v=2026120905', import.meta.url);
         const registration = await navigator.serviceWorker.register(serviceWorkerUrl);
+        const watchedWorkers = new WeakSet();
+        const watchInstallingWorker = (installing) => {
+            if (!installing || watchedWorkers.has(installing)) return;
+            watchedWorkers.add(installing);
+            const notifyIfInstalled = () => {
+                if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+                    showServiceWorkerUpdateToast(registration, installing);
+                }
+            };
+            if (installing.state === 'installed') {
+                notifyIfInstalled();
+                return;
+            }
+            installing.addEventListener('statechange', notifyIfInstalled);
+        };
 
         if (hadController && registration.waiting) {
             showServiceWorkerUpdateToast(registration, registration.waiting);
+        }
+
+        if (hadController && registration.installing) {
+            watchInstallingWorker(registration.installing);
         }
 
         if (hadController) {
@@ -741,13 +787,7 @@ async function registerServiceWorker() {
         }
 
         registration.addEventListener('updatefound', () => {
-            const installing = registration.installing;
-            if (!installing) return;
-            installing.addEventListener('statechange', () => {
-                if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-                    showServiceWorkerUpdateToast(registration, installing);
-                }
-            });
+            watchInstallingWorker(registration.installing);
         });
     } catch (error) {
         console.warn('Service worker registration failed:', error);
@@ -7202,6 +7242,7 @@ async function init() {
     }
     initModal();
     initSaveRecoveryNotice();
+    initMissingSessionNotice();
     _dailyStreakModalInitOptions = {
         requestHistoryState: pushHistoryState,
         dismissHistoryState: backToDismiss,
@@ -7247,9 +7288,6 @@ async function init() {
     dailyStreakStore.setTrackingEnabled(normalizeDailyStreakGoal(settings.get('dailyStreakGoal')) > 0);
     dailyStreakStore.onChange(() => {
         updateDailyStreakUI();
-        if (isDailyStreakModalOpen()) {
-            refreshDailyStreakModal();
-        }
     });
 
     sessionManager.on('solveAdded', (solve) => {
@@ -8595,6 +8633,7 @@ async function applyActiveSessionScrambleType(nextType, {
     const activeSessionId = sessionManager.getActiveSessionId();
     if (activeSessionId) {
         await sessionManager.setSessionScrambleType(activeSessionId, nextType);
+        if (sessionManager.getActiveSessionScrambleType() !== nextType) return false;
     }
 
     const changed = setScrambleType(nextType);
@@ -12008,7 +12047,10 @@ function updateDailyStreakUI() {
     const mobileControlEl = getEl('daily-streak-mobile-control');
     const mobileButtonEl = getEl('btn-daily-streak-mobile');
     const mobileCountEl = document.querySelector('[data-daily-streak-mobile-count]');
-    if (!cardEls.length && !mobileControlEl) return;
+    if (!cardEls.length && !mobileControlEl) {
+        refreshDailyStreakModal();
+        return;
+    }
 
     const streakState = dailyStreakStore.getState(settings.get('dailyStreakGoal'));
     if (streakState.disabled) {
@@ -12017,35 +12059,41 @@ function updateDailyStreakUI() {
         });
         if (mobileControlEl) mobileControlEl.hidden = true;
         closeDailyStreakMobilePopup();
-        closeDailyStreakModal();
+        refreshDailyStreakModal();
         return;
     }
 
+    const loading = streakState.loading === true;
     cardEls.forEach((cardEl) => {
         cardEl.hidden = false;
+        cardEl.setAttribute('aria-busy', String(loading));
 
         const countEl = cardEl.querySelector('[data-daily-streak-count]');
         const countLabelEl = cardEl.querySelector('[data-daily-streak-count-label]');
         const progressCountEl = cardEl.querySelector('[data-daily-streak-progress-count]');
         const fireEl = cardEl.querySelector('[data-daily-streak-fire]');
 
-        if (countEl) countEl.textContent = String(streakState.currentStreak);
-        if (countLabelEl) countLabelEl.textContent = streakState.currentStreak === 1 ? 'day' : 'days';
-        if (progressCountEl) progressCountEl.textContent = `${streakState.todayCount} / ${streakState.goal}`;
-        fireEl?.classList.toggle('is-active', streakState.goalMetToday);
+        if (countEl) countEl.textContent = loading ? 'Loading…' : String(streakState.currentStreak);
+        if (countLabelEl) {
+            countLabelEl.hidden = loading;
+            countLabelEl.textContent = streakState.currentStreak === 1 ? 'day' : 'days';
+        }
+        if (progressCountEl) progressCountEl.textContent = loading ? '' : `${streakState.todayCount} / ${streakState.goal}`;
+        fireEl?.classList.toggle('is-active', !loading && streakState.goalMetToday);
     });
 
     if (mobileControlEl) {
         mobileControlEl.hidden = false;
     }
     if (mobileCountEl) {
-        mobileCountEl.textContent = String(streakState.currentStreak);
+        mobileCountEl.textContent = loading ? '' : String(streakState.currentStreak);
     }
     if (mobileButtonEl) {
-        mobileButtonEl.classList.toggle('is-active', streakState.goalMetToday);
+        mobileButtonEl.classList.toggle('is-active', !loading && streakState.goalMetToday);
+        mobileButtonEl.setAttribute('aria-busy', String(loading));
         mobileButtonEl.setAttribute(
             'aria-label',
-            `Daily streak: ${streakState.currentStreak} ${streakState.currentStreak === 1 ? 'active day' : 'active days'}. ${formatDailyStreakMobileProgressText(streakState)}.`,
+            loading ? 'Loading daily activity' : `Daily streak: ${streakState.currentStreak} ${streakState.currentStreak === 1 ? 'active day' : 'active days'}. ${formatDailyStreakMobileProgressText(streakState)}.`,
         );
     }
 

@@ -8,13 +8,16 @@
     justify-content: center;
     z-index: 1000;
     opacity: 0;
+    visibility: hidden;
     pointer-events: none;
-    transition: opacity var(--transition-base);
+    transition: opacity var(--transition-base), visibility 0s linear 200ms;
 }
 
 .modal-overlay.active {
     opacity: 1;
+    visibility: visible;
     pointer-events: all;
+    transition: opacity var(--transition-base), visibility 0s linear 0s;
 }
 
 .modal-box {
@@ -130,76 +133,6 @@
     gap: 12px;
     align-items: stretch;
     margin-bottom: 16px;
-}
-
-.btn-action {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    height: 28px;
-    padding: 0 8px;
-    border-radius: var(--radius-md);
-    background: var(--surface);
-    color: var(--text-secondary);
-    border: 1px solid var(--text-muted);
-    cursor: pointer;
-    transition: all var(--transition-fast);
-    font-size: var(--text-sm);
-    font-weight: 500;
-}
-
-.btn-action.btn-action-primary {
-    background: rgba(56, 139, 253, 0.14);
-    color: #79c0ff;
-    border-color: rgba(56, 139, 253, 0.22);
-}
-
-.btn-action.btn-action-primary:hover {
-    background: rgba(56, 139, 253, 0.2);
-    border-color: rgba(56, 139, 253, 0.32);
-    color: #c9e7ff;
-}
-
-.btn-action:hover {
-    background: var(--surface-hover);
-    color: var(--text-primary);
-    border-color: var(--text-tertiary);
-}
-
-.btn-action:active {
-    transform: scale(0.95);
-}
-
-.btn-action:disabled {
-    background: var(--surface-hover);
-    color: var(--text-muted);
-    border-color: var(--surface-border);
-    cursor: default;
-    transform: none;
-}
-
-.btn-action:disabled:hover {
-    background: var(--surface-hover);
-    color: var(--text-muted);
-    border-color: var(--surface-border);
-}
-
-.btn-action.btn-danger:not(:disabled):hover {
-    background: var(--danger-bg-soft);
-    color: var(--danger);
-    border-color: var(--danger-border);
-}
-
-.btn-action.btn-error {
-    background: var(--danger-bg-strong);
-    color: var(--danger);
-    border-color: var(--danger-border);
-}
-
-.btn-action.btn-error:hover {
-    background: var(--danger-bg-hover);
-    color: var(--danger);
-    border-color: var(--danger-border-strong);
 }
 
 #modal-actions .icon-mask {

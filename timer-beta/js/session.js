@@ -398,40 +398,44 @@ class SessionManager extends EventEmitter {
             });
 
             session.settings = nextStoredSettings;
-            await db.updateSession(this._serializeSession(session));
+            if (!(await this._persistSessionMetadata(session))) return;
             this.emit('sessionUpdated', sessionId);
         });
-        settings.configureSessionScopePersistence(async (keys, scope, { activeSessionId } = {}) => {
+        settings.configureSessionScopePersistence(async (keys, scope, { activeSessionId, clearState } = {}) => {
             if (scope !== SETTING_SCOPE_GLOBAL) return;
-            await this._clearSessionSettingOverrides(keys, { skipSessionId: activeSessionId || null });
+            await this._clearSessionSettingOverrides(keys, { skipSessionId: activeSessionId || null, clearState });
         });
         settings.setActiveSessionContext(this._activeId, this.getActiveSession()?.settings || {});
     }
 
-    async _clearSessionSettingOverrides(keys, { skipSessionId = null } = {}) {
+    async _clearSessionSettingOverrides(keys, { skipSessionId = null, clearState = {} } = {}) {
         const uniqueKeys = Array.from(new Set(
             (Array.isArray(keys) ? keys : []).filter((key) => typeof key === 'string' && key),
         ));
         if (uniqueKeys.length === 0) return;
 
+        // Retain the original targets: retries must still write after memory was cleared.
+        if (!clearState.sessionIds) {
+            clearState.sessionIds = new Set(this._sessions
+                .filter((session) => session && session.id !== skipSessionId && uniqueKeys.some(
+                    (key) => Object.prototype.hasOwnProperty.call(session.settings || {}, key),
+                ))
+                .map((session) => session.id));
+        }
+
         const pendingUpdates = [];
         this._sessions.forEach((session) => {
-            if (!session || session.id === skipSessionId) return;
+            if (!session || !clearState.sessionIds.has(session.id)) return;
 
             const nextSettings = settings.normalizeSessionSettings(session.settings);
-            let changed = false;
             uniqueKeys.forEach((key) => {
-                if (!Object.prototype.hasOwnProperty.call(nextSettings, key)) return;
                 delete nextSettings[key];
-                changed = true;
             });
-
-            if (!changed) return;
 
             session.settings = nextSettings;
             pendingUpdates.push(
-                db.updateSession(this._serializeSession(session)).then(() => {
-                    this.emit('sessionUpdated', session.id);
+                this._persistSessionMetadata(session).then((updated) => {
+                    if (updated) this.emit('sessionUpdated', session.id);
                 }),
             );
         });
@@ -446,11 +450,15 @@ class SessionManager extends EventEmitter {
             const session = this._sessions.find(s => s.id === sessionId);
             if (!session) return;
             const generationBeforeRead = this._solveMutationGeneration;
-            // Snapshot failed edits before reading: a retry can finish while this read is in flight.
+            // Snapshot failed edits/deletions: a retry can finish while this read is in flight.
             const failedSolveUpdates = new Map();
+            const failedSolveDeletes = new Set();
             for (const operation of this._failedSolvePersistence.keys()) {
                 if (operation.solveUpdate?.sessionId === sessionId) {
                     failedSolveUpdates.set(operation.solveId, cloneSolveForPersistence(operation.solveUpdate));
+                }
+                if (operation.isSolveDelete && operation.sessionIds?.includes(sessionId)) {
+                    failedSolveDeletes.add(operation.solveId);
                 }
             }
             const {
@@ -477,8 +485,14 @@ class SessionManager extends EventEmitter {
                 unsaved.forEach((solve) => byId.set(solve.id, solve));
                 solves = Array.from(byId.values()).sort(compareSolvesByTimestamp);
             }
+            let hasFailedSolveDeletes = false;
+            if (failedSolveDeletes.size > 0) {
+                const previousCount = solves.length;
+                solves = solves.filter((solve) => !failedSolveDeletes.has(solve.id));
+                hasFailedSolveDeletes = solves.length !== previousCount;
+            }
             session.storageRevision = storageRevision;
-            session.storageDiverged = unsaved.length > 0 || hasFailedSolveUpdates;
+            session.storageDiverged = unsaved.length > 0 || hasFailedSolveUpdates || hasFailedSolveDeletes;
             setSessionSolves(session, solves, true, { storageChunksCanonical: !session.storageDiverged && storageChunksCanonical });
             this._statsMutationGeneration += 1;
             return;
@@ -495,6 +509,15 @@ class SessionManager extends EventEmitter {
             settings: settings.normalizeSessionSettings(session.settings),
             solveCount: Number.isFinite(session.solveCount) ? session.solveCount : 0,
         };
+    }
+
+    async _persistSessionMetadata(session) {
+        const updated = await db.updateSession(this._serializeSession(session));
+        if (updated === false) {
+            this.emit('sessionMissing', { id: session.id, name: session.name });
+            return false;
+        }
+        return true;
     }
 
     async _createDefault({ scrambleType = getLegacyScrambleTypeFallback(), sessionSettings = null } = {}) {
@@ -604,9 +627,14 @@ class SessionManager extends EventEmitter {
     async renameSession(id, name) {
         const session = this._sessions.find(s => s.id === id);
         if (session) {
+            const previousName = session.name;
             session.name = name;
-            await db.updateSession(this._serializeSession(session));
+            if (!(await this._persistSessionMetadata(session))) {
+                if (session.name === name) session.name = previousName;
+                return false;
+            }
             this.emit('sessionUpdated', id);
+            return true;
         }
     }
 
@@ -617,8 +645,12 @@ class SessionManager extends EventEmitter {
         const nextScrambleType = sanitizeSessionScrambleType(scrambleType);
         if (session.scrambleType === nextScrambleType) return false;
 
+        const previousType = session.scrambleType;
         session.scrambleType = nextScrambleType;
-        await db.updateSession(this._serializeSession(session));
+        if (!(await this._persistSessionMetadata(session))) {
+            if (session.scrambleType === nextScrambleType) session.scrambleType = previousType;
+            return false;
+        }
         this.emit('sessionUpdated', id);
         return true;
     }
@@ -852,13 +884,13 @@ class SessionManager extends EventEmitter {
     _enqueueSolvePersistence(taskFn, {
         onPersisted = null, warningMessage = 'Could not persist solve change:',
         retryOnFailure = true, allowFailed = false, solveId = null, sessionIds = null,
-        solveUpdate = null,
+        solveUpdate = null, isSolveDelete = false,
         skipIfDeletedUnsaved = false, skipIfSkippedDeleted = false, isSolveInsert = false,
     } = {}) {
         const normalizedSessionIds = Array.isArray(sessionIds)
             ? sessionIds.filter(Boolean)
             : null;
-        const operation = { taskFn, onPersisted, solveId, solveUpdate, sessionIds: normalizedSessionIds };
+        const operation = { taskFn, onPersisted, solveId, solveUpdate, isSolveDelete, sessionIds: normalizedSessionIds };
         const run = this._persistenceChain.then(async () => {
             if (skipIfDeletedUnsaved && solveId && (this._deletedUnsavedSolveIds.has(solveId) || this._skippedDeletedSolveIds.has(solveId))) {
                 // Only skipping an insert proves that no persisted solve needs deleting.
@@ -1047,7 +1079,7 @@ class SessionManager extends EventEmitter {
             session = this._findSolveLocation(solveId)?.session || session;
             persistedSolve.sessionId = session.id;
             const expectedNextRevision = session.storageRevision + 1;
-            const result = await db.updateSolve(persistedSolve, { solveIndex });
+            const result = await db.updateSolve(persistedSolve, { solveIndex, changedFields: ['penalty'] });
             if (Number.isFinite(result?.storageRevision)) {
                 if (result.storageRevision !== expectedNextRevision) {
                     session.storageDiverged = true;
@@ -1091,7 +1123,7 @@ class SessionManager extends EventEmitter {
             session = this._findSolveLocation(solveId)?.session || session;
             persistedSolve.sessionId = session.id;
             const expectedNextRevision = session.storageRevision + 1;
-            const result = await db.updateSolve(persistedSolve, { solveIndex });
+            const result = await db.updateSolve(persistedSolve, { solveIndex, changedFields: ['comment'] });
             if (Number.isFinite(result?.storageRevision)) {
                 if (result.storageRevision !== expectedNextRevision) {
                     session.storageDiverged = true;
@@ -1186,6 +1218,7 @@ class SessionManager extends EventEmitter {
         }, {
             solveId,
             sessionIds: [session.id],
+            isSolveDelete: true,
             skipIfSkippedDeleted: wasUnsavedInFlight,
             warningMessage: 'Could not persist solve deletion:',
         });

@@ -678,6 +678,77 @@ body.instant-mobile-timer-layout #timer-display-wrapper {
     transition: none !important;
 }
 
+/* Shared action button base (needed before async modal.css loads) */
+.btn-action {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 28px;
+    padding: 0 8px;
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    color: var(--text-secondary);
+    border: 1px solid var(--text-muted);
+    cursor: pointer;
+    transition: all var(--transition-fast);
+    font-size: var(--text-sm);
+    font-weight: 500;
+}
+
+.btn-action.btn-action-primary {
+    background: rgba(56, 139, 253, 0.14);
+    color: #79c0ff;
+    border-color: rgba(56, 139, 253, 0.22);
+}
+
+.btn-action.btn-action-primary:hover {
+    background: rgba(56, 139, 253, 0.2);
+    border-color: rgba(56, 139, 253, 0.32);
+    color: #c9e7ff;
+}
+
+.btn-action:hover {
+    background: var(--surface-hover);
+    color: var(--text-primary);
+    border-color: var(--text-tertiary);
+}
+
+.btn-action:active {
+    transform: scale(0.95);
+}
+
+.btn-action:disabled {
+    background: var(--surface-hover);
+    color: var(--text-muted);
+    border-color: var(--surface-border);
+    cursor: default;
+    transform: none;
+}
+
+.btn-action:disabled:hover {
+    background: var(--surface-hover);
+    color: var(--text-muted);
+    border-color: var(--surface-border);
+}
+
+.btn-action.btn-danger:not(:disabled):hover {
+    background: var(--danger-bg-soft);
+    color: var(--danger);
+    border-color: var(--danger-border);
+}
+
+.btn-action.btn-error {
+    background: var(--danger-bg-strong);
+    color: var(--danger);
+    border-color: var(--danger-border);
+}
+
+.btn-action.btn-error:hover {
+    background: var(--danger-bg-hover);
+    color: var(--danger);
+    border-color: var(--danger-border-strong);
+}
+
 .sw-update-toast {
     position: fixed;
     right: 16px;

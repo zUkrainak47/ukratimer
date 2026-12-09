@@ -134,6 +134,36 @@
     font-variant-numeric: tabular-nums;
 }
 
+#btn-daily-streak-mobile[aria-busy="true"] .daily-streak-mobile-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 1ch;
+    height: 1em;
+    color: var(--text-secondary);
+}
+
+#btn-daily-streak-mobile[aria-busy="true"] .daily-streak-mobile-count::before {
+    content: '';
+    box-sizing: border-box;
+    width: 12px;
+    height: 12px;
+    border: 1.5px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    animation: daily-streak-spin 0.8s linear infinite;
+}
+
+@keyframes daily-streak-spin {
+    to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    #btn-daily-streak-mobile[aria-busy="true"] .daily-streak-mobile-count::before {
+        animation: none;
+    }
+}
+
 #scramble-type-menu-mobile {
     display: none;
 }

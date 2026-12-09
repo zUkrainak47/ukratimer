@@ -911,14 +911,125 @@ test('index.html, manifest.webmanifest, and sw.js keep canonical worker URL, unv
     assert.ok(!/pwa-icon[^"]*\?v=/.test(html), 'PWA icon URLs in index.html should match unversioned SW precache');
     assert.ok(!/pwa-icon[^"]*\?v=/.test(manifest), 'PWA icon URLs in manifest.webmanifest should match unversioned SW precache');
 
-    // Inline overlay FOUC guard must include visibility: hidden
+    // Inline overlay FOUC guard must include visibility: hidden, and modal/settings CSS must delay visibility on close
     const styleStart = html.indexOf('.modal-overlay:not(.active)');
     const styleEnd = html.indexOf('</style>', styleStart);
     assert.ok(html.slice(styleStart, styleEnd).includes('visibility: hidden'), 'inline overlay guard should set visibility: hidden');
+    const modalCss = fs.readFileSync(path.resolve(__dirname, '../css/modal.css'), 'utf8');
+    const settingsCss = fs.readFileSync(path.resolve(__dirname, '../css/settings.css'), 'utf8');
+    const baseCss = fs.readFileSync(path.resolve(__dirname, '../css/base.css'), 'utf8');
+    assert.ok(/\.modal-overlay\s*\{[^}]*visibility\s+0s\s+linear\s+200ms/s.test(modalCss), 'modal.css must delay visibility transition on close');
+    assert.ok(/\.settings-overlay\s*\{[^}]*visibility\s+0s\s+linear\s+200ms/s.test(settingsCss), 'settings.css must delay visibility transition on close');
+    assert.ok(/^\.btn-action\s*\{/m.test(baseCss), 'base.css must define .btn-action base styles before async modal.css loads');
+
+    // SW precache should retain Roboto Mono Latin and Cyrillic/Latin-ext font subsets for offline PWA fidelity
+    assert.ok(sw.includes('./resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhLq3-cXbKD.woff2'), 'sw.js should precache Roboto Mono Latin');
+    assert.ok(sw.includes('./resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa0ZL7W0Q5n-wU.woff2'), 'sw.js should precache Inter Cyrillic');
+    assert.ok(sw.includes('./resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxTcwgknk-6nFg.woff2'), 'sw.js should precache JetBrains Mono Cyrillic');
 
     // SW install must not unconditionally skipWaiting() while update toast manages reload
     const installBlock = sw.slice(sw.indexOf("addEventListener('install'"), sw.indexOf("addEventListener('activate'"));
     assert.ok(!installBlock.includes('skipWaiting'), 'SW install should wait for user reload instead of calling skipWaiting()');
+});
+
+test('Daily Activity Calendar stays open on first hydration when dailyStreakGoal is 0', () => {
+    const appSource = fs.readFileSync(path.resolve(__dirname, '../js/app.js'), 'utf8');
+    const updateDailyStreakUiSource = appSource.slice(
+        appSource.indexOf('function updateDailyStreakUI()'),
+        appSource.indexOf('function updateDelta('),
+    );
+    const modalSource = fs.readFileSync(path.resolve(__dirname, '../js/daily-streak-modal.js'), 'utf8');
+
+    let closedModal = false;
+    let refreshedModal = 0;
+    let closedMobilePopup = 0;
+    const cardEl = { hidden: false };
+    const mobileControlEl = { hidden: false };
+
+    const context = vm.createContext({
+        document: {
+            querySelectorAll: (selector) => (selector === '[data-daily-streak-card]' ? [cardEl] : []),
+            querySelector: () => null,
+        },
+        getEl: (id) => (id === 'daily-streak-mobile-control' ? mobileControlEl : null),
+        settings: { get: () => 0 },
+        dailyStreakStore: { getState: () => ({ disabled: true }) },
+        closeDailyStreakMobilePopup: () => { closedMobilePopup += 1; },
+        closeDailyStreakModal: () => { closedModal = true; },
+        refreshDailyStreakModal: () => { refreshedModal += 1; },
+        formatDailyStreakMobileProgressText: () => '',
+        isMobileTimerPanelActive: () => false,
+    });
+    vm.runInContext(updateDailyStreakUiSource, context);
+    context.updateDailyStreakUI();
+
+    assert.equal(cardEl.hidden, true);
+    assert.equal(mobileControlEl.hidden, true);
+    assert.equal(closedMobilePopup, 1);
+    assert.equal(closedModal, false, 'updateDailyStreakUI must not close the Daily Activity Calendar when dailyStreakGoal is 0');
+    assert.equal(refreshedModal, 1, 'updateDailyStreakUI should refresh the calendar instead of closing it');
+    assert.ok(
+        /export async function refreshDailyStreakModal\(\)\s*\{\s*if \(!isDailyStreakModalOpen\(\) \|\| _openPromise\) return;/.test(modalSource),
+        'refreshDailyStreakModal must skip redundant renders while showDailyStreakModal is hydrating',
+    );
+});
+
+test('cold streaks show a loading state until complete counts arrive, including an immediate solve', async () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '../js/streaks.js'), 'utf8')
+        .replace(/^import .*\n/, '').replace(/^export /gm, '');
+    const appSource = fs.readFileSync(path.resolve(__dirname, '../js/app.js'), 'utf8');
+    const renderSource = appSource.slice(appSource.indexOf('function updateDailyStreakUI()'), appSource.indexOf('function updateDelta('));
+    const elements = Object.fromEntries(['count', 'label', 'progress', 'fire', 'mobile', 'button', 'mobileCount'].map((key) => [key, {
+        textContent: '', hidden: false, attributes: {}, classList: { toggle() {} },
+        setAttribute(name, value) { this.attributes[name] = value; },
+    }]));
+    const card = {
+        hidden: false, setAttribute() {},
+        querySelector: (selector) => ({
+            '[data-daily-streak-count]': elements.count,
+            '[data-daily-streak-count-label]': elements.label,
+            '[data-daily-streak-progress-count]': elements.progress,
+            '[data-daily-streak-fire]': elements.fire,
+        })[selector],
+    };
+    let finishRead;
+    const read = new Promise((resolve) => { finishRead = resolve; });
+    const context = vm.createContext({
+        console,
+        db: { getSolveDayEntries: () => read },
+        localStorage: { getItem: () => null, setItem() {} },
+        document: {
+            addEventListener() {},
+            querySelectorAll: () => [card],
+            querySelector: () => elements.mobileCount,
+        },
+        getEl: (id) => id === 'daily-streak-mobile-control' ? elements.mobile : elements.button,
+        settings: { get: () => 3 },
+        closeDailyStreakMobilePopup() {}, refreshDailyStreakModal() {},
+        isMobileTimerPanelActive: () => true,
+        formatDailyStreakMobileProgressText: () => '3 / 3',
+    });
+    vm.runInContext(`${source}\n${renderSource}\nglobalThis.store = dailyStreakStore;`, context);
+    const { store } = context;
+    store.onChange(() => context.updateDailyStreakUI());
+    context.updateDailyStreakUI();
+    assert.equal(store.getState(3).loading, true);
+    assert.equal(elements.count.textContent, 'Loading…');
+    assert.equal(elements.mobileCount.textContent, '', 'the loading spinner replaces the mobile count');
+    assert.equal(elements.button.attributes['aria-busy'], 'true');
+    const now = Date.now();
+    store.upsertSolve({ id: 'new', timestamp: now, time: 10000 });
+    context.updateDailyStreakUI();
+    assert.equal(elements.count.textContent, 'Loading…', 'a partial count must not replace the loading state');
+    const hydration = store.init();
+    finishRead([{ id: 'a', timestamp: now }, { id: 'b', timestamp: now }]);
+    await hydration;
+    assert.equal(store.getState(3).loading, false);
+    assert.equal(store.getState(3).todayCount, 3);
+    assert.equal(elements.count.textContent, '1');
+    assert.equal(elements.progress.textContent, '3 / 3');
+    assert.equal(elements.label.hidden, false);
+    assert.equal(elements.button.attributes['aria-busy'], 'false');
 });
 
 test('SessionManager detects multi-tab revision jump during addSolve/togglePenalty so subsequent delete preserves other-tab solves', async () => {
@@ -1925,6 +2036,8 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
     const timers = new Map();
     let nextTimerId = 1;
     let failWrites = false;
+    let failSessionWritesFor = null;
+    let writeTransactionError = null;
     const stores = {
         sessions: new Map(),
         solveChunks: new Map(),
@@ -1960,7 +2073,9 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
             }),
             count: () => makeReq(() => map.size),
             put: (val) => makeReq(() => {
-                if (failWrites) throw new DOMException('Storage full', 'QuotaExceededError');
+                if (failWrites || (name === 'sessions' && val.id === failSessionWritesFor)) {
+                    throw new DOMException('Storage full', 'QuotaExceededError');
+                }
                 map.set(val.id, structuredClone(val));
                 return val.id;
             }),
@@ -2010,7 +2125,8 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
     const fakeDb = {
         objectStoreNames: { contains: (n) => Object.prototype.hasOwnProperty.call(stores, n) },
         close() {},
-        transaction(names) {
+        transaction(names, mode) {
+            if (mode === 'readwrite' && writeTransactionError) throw writeTransactionError;
             const nameList = Array.isArray(names) ? names : [names];
             const tx = {
                 objectStoreNames: { contains: (n) => nameList.includes(n) },
@@ -2210,6 +2326,46 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
             }
         });
 
+        await t.test('failed persisted solve deletions stay hidden across session switches and retries', async () => {
+            const originalSessionId = retryManager.getActiveSessionId();
+            const otherSession = await retryManager.createSession('Deletion retry switch');
+            await retryManager.setActiveSession(originalSessionId);
+            const deleted = retryManager.addSolve(9000, 'R U');
+            retryManager.addSolve(14000, 'F U');
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+
+            writeTransactionError = new DOMException('Temporary database failure', 'UnknownError');
+            retryManager.deleteSolve(deleted.id);
+            await retryManager.waitForPendingSolvePersistence();
+            const failedCount = retryManager.getSolveSaveState().failedCount;
+            const storedBeforeRetry = await dbMod.getSolvesBySession(originalSessionId);
+            writeTransactionError = null;
+
+            for (let i = 0; i < 2; i += 1) {
+                await retryManager.setActiveSession(otherSession.id);
+                await retryManager.setActiveSession(originalSessionId);
+            }
+            const idsAfterSwitch = retryManager.getAllSolves().map((solve) => solve.id);
+            const countAfterSwitch = retryManager.getActiveSession().solveCount;
+            await retryManager.retryFailedSolvePersistence();
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+
+            const storedAfterRetry = await dbMod.getSolvesBySession(originalSessionId);
+            const expectedIds = storedAfterRetry.map((solve) => solve.id);
+            assert.equal(failedCount, 1, 'the persisted deletion must actually fail before retry');
+            assert.equal(storedBeforeRetry.some((solve) => solve.id === deleted.id), true);
+            assert.equal(expectedIds.includes(deleted.id), false, 'retry must remove the solve from storage');
+            assert.deepEqual(idsAfterSwitch, expectedIds, 'session switches must retain the pending deletion');
+            assert.equal(countAfterSwitch, expectedIds.length);
+            assert.deepEqual(retryManager.getAllSolves().map((solve) => solve.id), expectedIds);
+            assert.equal(retryManager.getActiveSession().solveCount, expectedIds.length);
+            assert.equal(retryManager.getSolveSaveState().failedCount, 0);
+
+            await retryManager.setActiveSession(otherSession.id);
+            await retryManager.setActiveSession(originalSessionId);
+            assert.deepEqual(retryManager.getAllSolves().map((solve) => solve.id), expectedIds);
+        });
+
         // A retry discovering a deleted session must replace older errors on skipped edits too.
         failWrites = true;
         const unsavedBeforeDeletion = retryManager.addSolve(14000, 'R F');
@@ -2230,6 +2386,81 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
 
         // Settings failures remain visible even after settling; retries replay later writes as well.
         const { settings: settingsStore } = await import('../js/settings.js?v=2026120905');
+        for (const action of ['global', 'reset']) {
+            await t.test(`failed session-scope clears persist on retry after ${action}`, async () => {
+                settingsStore.setSettingScope('multiPhaseCount', 'session');
+                const originalSessionId = retryManager.getActiveSessionId();
+                const otherSession = await retryManager.createSession(`Scope retry ${action}`);
+                settingsStore.set('multiPhaseCount', 3);
+                await settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true });
+                await retryManager.setActiveSession(originalSessionId);
+                settingsStore.set('multiPhaseCount', 2);
+                await settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true });
+
+                failSessionWritesFor = otherSession.id;
+                if (action === 'global') {
+                    settingsStore.setSettingScope('multiPhaseCount', 'global');
+                } else {
+                    settingsStore.reset();
+                }
+                await settingsStore.waitForPendingSessionSettingsPersistence();
+                assert.equal(settingsStore.hasSessionSettingsSaveFailure(), true);
+                assert.equal(otherSession.settings.multiPhaseCount, undefined, 'clear is already applied in memory');
+                assert.equal(stores.sessions.get(otherSession.id).settings.multiPhaseCount, 3);
+
+                await assert.rejects(settingsStore.retryFailedSessionSettingsPersistence(), { name: 'QuotaExceededError' });
+                assert.equal(settingsStore.hasSessionSettingsSaveFailure(), true, 'a failed retry must retain the error');
+                failSessionWritesFor = null;
+                await settingsStore.retryFailedSessionSettingsPersistence();
+                await settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true });
+                const storedSession = (await dbMod.getAllSessions()).find((session) => session.id === otherSession.id);
+                assert.equal(storedSession.settings.multiPhaseCount, undefined,
+                    'retry must clear the stored override even though memory already has no override');
+                assert.equal(settingsStore.hasSessionSettingsSaveFailure(), false);
+                await retryManager.setActiveSession(otherSession.id);
+                settingsStore.setSettingScope('multiPhaseCount', 'session');
+                await settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true });
+                assert.equal(settingsStore.get('multiPhaseCount'), action === 'global' ? 2 : 1,
+                    'the previous per-session value must not return');
+            });
+        }
+
+        await t.test('scope-clear retries preserve later overrides and current session metadata', async () => {
+            settingsStore.setSettingScope('multiPhaseCount', 'session');
+            const originalSessionId = retryManager.getActiveSessionId();
+            const otherSession = await retryManager.createSession('Later scope changes');
+            settingsStore.set('multiPhaseCount', 3);
+            await settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true });
+            await retryManager.setActiveSession(originalSessionId);
+
+            failSessionWritesFor = otherSession.id;
+            settingsStore.setSettingScope('multiPhaseCount', 'global');
+            await settingsStore.waitForPendingSessionSettingsPersistence();
+            assert.equal(settingsStore.hasSessionSettingsSaveFailure(), true);
+            failSessionWritesFor = null;
+
+            settingsStore.setSettingScope('multiPhaseCount', 'session');
+            await retryManager.setActiveSession(otherSession.id);
+            settingsStore.set('multiPhaseCount', 4);
+            await settingsStore.waitForPendingSessionSettingsPersistence();
+            await retryManager.renameSession(otherSession.id, 'Retain this name');
+            // This session did not exist when the failed clear was requested.
+            const newSession = await retryManager.createSession('Created after failed clear');
+            await settingsStore.waitForPendingSessionSettingsPersistence();
+
+            await settingsStore.retryFailedSessionSettingsPersistence();
+            await settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true });
+            const storedSessions = await dbMod.getAllSessions();
+            const storedOther = storedSessions.find((session) => session.id === otherSession.id);
+            const storedNew = storedSessions.find((session) => session.id === newSession.id);
+            assert.equal(storedOther.settings.multiPhaseCount, 4, 'later successful overrides must be replayed after the clear');
+            assert.equal(otherSession.settings.multiPhaseCount, 4);
+            assert.equal(storedOther.name, 'Retain this name', 'retry must serialize current metadata');
+            assert.equal(storedNew.settings.multiPhaseCount, 4, 'an earlier clear must not target newly created sessions');
+            assert.equal(newSession.settings.multiPhaseCount, 4);
+            assert.equal(settingsStore.get('multiPhaseCount'), 4);
+        });
+
         let settingsUnavailable = true;
         let storedValue = 0;
         await settingsStore._trackPendingSessionPersistence(() => {
@@ -2309,6 +2540,82 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
             assert.equal(settingsStore.hasSessionSettingsSaveFailure(), true);
             await settingsStore.retryFailedSessionSettingsPersistence();
             await settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true });
+        });
+
+        await t.test('imports advance revisions and stale deletes and penalty edits preserve imported values', async () => {
+            const session = await retryManager.createSession('Import safety');
+            const removed = retryManager.addSolve(10000, 'R');
+            const kept = retryManager.addSolve(12000, 'U');
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+            const previousRevision = session.storageRevision;
+            const data = await dbMod.getAllData();
+            const replacement = data.solves.map((solve) => solve.id === kept.id ? { ...solve, time: 18000 } : solve);
+            await dbMod.replaceAllData(data.sessions, replacement);
+            assert.ok(stores.sessions.get(session.id).storageRevision > previousRevision);
+            retryManager.deleteSolve(removed.id);
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+            retryManager.togglePenalty(kept.id, '+2');
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+            const stored = await dbMod.getSolvesBySession(session.id);
+            assert.equal(stored.length, 1);
+            assert.equal(stored[0].time, 18000, 'stale operations must not restore the pre-import time');
+            assert.equal(stored[0].penalty, '+2');
+            const afterWrites = stores.sessions.get(session.id).storageRevision;
+            const nextData = await dbMod.getAllData();
+            await dbMod.replaceAllData(nextData.sessions, nextData.solves);
+            assert.ok(stores.sessions.get(session.id).storageRevision > afterWrites, 'repeat imports must remain monotonic');
+        });
+
+        await t.test('legacy writes without revision bumps survive new deletes, edits, and moves', async () => {
+            const source = await retryManager.createSession('Legacy source');
+            const removed = retryManager.addSolve(10000, 'R');
+            const moved = retryManager.addSolve(12000, 'U');
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+            const target = await retryManager.createSession('Legacy target');
+            const targetSolve = retryManager.addSolve(13000, 'F');
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+            await retryManager.setActiveSession(source.id);
+            const legacyEdit = (sessionId, solveId, fields) => {
+                const chunk = Array.from(stores.solveChunks.values()).find((entry) => entry.sessionId === sessionId && entry.solves.some((solve) => solve.id === solveId));
+                Object.assign(chunk.solves.find((solve) => solve.id === solveId), fields);
+            };
+            const unchangedRevision = stores.sessions.get(source.id).storageRevision;
+            legacyEdit(source.id, moved.id, { penalty: '+2', comment: 'Keep legacy comment' });
+            assert.equal(stores.sessions.get(source.id).storageRevision, unchangedRevision);
+            retryManager.deleteSolve(removed.id);
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+            let stored = (await dbMod.getSolvesBySession(source.id))[0];
+            assert.equal(stored.penalty, '+2');
+            assert.equal(stored.comment, 'Keep legacy comment');
+            retryManager.togglePenalty(moved.id, 'DNF');
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+            stored = (await dbMod.getSolvesBySession(source.id))[0];
+            assert.equal(stored.penalty, 'DNF');
+            assert.equal(stored.comment, 'Keep legacy comment', 'penalty updates must patch only the penalty');
+            legacyEdit(source.id, moved.id, { time: 15000 });
+            legacyEdit(target.id, targetSolve.id, { comment: 'Keep target comment' });
+            await retryManager.moveSolve(moved.id, target.id);
+            const targetSolves = await dbMod.getSolvesBySession(target.id);
+            assert.equal(targetSolves.find((solve) => solve.id === moved.id).time, 15000, 'moves must transfer the latest stored source solve');
+            assert.equal(targetSolves.find((solve) => solve.id === moved.id).comment, 'Keep legacy comment');
+            assert.equal(targetSolves.find((solve) => solve.id === targetSolve.id).comment, 'Keep target comment');
+        });
+
+        await t.test('missing sessions report metadata failures without recreating the session', async () => {
+            const session = await retryManager.createSession('Deleted elsewhere');
+            const previousType = session.scrambleType;
+            const missing = [];
+            retryManager.on('sessionMissing', (detail) => missing.push(detail));
+            await dbMod.deleteSession(session.id);
+            assert.equal(await retryManager.renameSession(session.id, 'Unsaved name'), false);
+            assert.equal(session.name, 'Deleted elsewhere');
+            assert.equal(await retryManager.setSessionScrambleType(session.id, previousType === '444' ? '333' : '444'), false);
+            assert.equal(session.scrambleType, previousType);
+            settingsStore.set('multiPhaseCount', 2);
+            await settingsStore.waitForPendingSessionSettingsPersistence();
+            assert.ok(missing.length >= 3, 'rename, puzzle, and settings writes must report the missing session');
+            assert.ok(missing.every((detail) => detail.id === session.id));
+            assert.equal(stores.sessions.has(session.id), false);
         });
 
         // DailyStreakStore: unknown solve update must not fabricate a day count, and replaceAll cancels pending persist timer
