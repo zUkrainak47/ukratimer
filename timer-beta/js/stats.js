@@ -737,6 +737,7 @@ export function buildRollingBestFlags(values) {
 export class StatsCache {
     constructor() {
         this._solvesRef = null;
+        this._version = null;
         /** @type {string[]} */
         this._solveIds = [];
         /** @type {number[]} effective times */
@@ -759,6 +760,7 @@ export class StatsCache {
 
     _reset() {
         this._solvesRef = null;
+        this._version = null;
         this._solveIds = [];
         this._times = [];
         this._rollingSeries.clear();
@@ -777,10 +779,11 @@ export class StatsCache {
      * Rolling series (mo3, ao5, ao12, ao100, etc.) are computed lazily on first demand.
      * @param {object[]} solves
      */
-    rebuild(solves) {
+    rebuild(solves, version = null) {
         this._reset();
         const n = Array.isArray(solves) ? solves.length : 0;
         this._solvesRef = Array.isArray(solves) ? solves : null;
+        this._version = version;
         if (n === 0) return;
 
         const solveIds = new Array(n);
@@ -836,12 +839,15 @@ export class StatsCache {
      * Append a single solve in O(1).
      * @param {object} solve
      */
-    append(solve) {
+    append(solve, version = undefined) {
         const i = this._times.length;
         this._solveIds.push(solve?.id != null ? String(solve.id) : '');
         const t = getEffectiveTime(solve);
         this._times.push(t);
         this._coordCompression = null;
+        if (version !== undefined) {
+            this._version = version;
+        }
 
         if (t !== Infinity) {
             this._validSum += t;
@@ -873,7 +879,7 @@ export class StatsCache {
      * @param {object} solve
      * @returns {boolean} true if updated in-place, false if caller should fall back to rebuild()
      */
-    updateAt(index, solve) {
+    updateAt(index, solve, version = undefined) {
         const n = this._times.length;
         if (!Number.isInteger(index) || index < 0 || index >= n) return false;
 
@@ -889,10 +895,14 @@ export class StatsCache {
 
         const oldTime = this._times[index];
         const newTime = getEffectiveTime(solve);
-        if (oldTime === newTime) return true;
+        if (oldTime === newTime) {
+            if (version !== undefined) this._version = version;
+            return true;
+        }
 
         this._times[index] = newTime;
         this._coordCompression = null;
+        if (version !== undefined) this._version = version;
 
         if (oldTime !== Infinity) {
             this._validSum -= oldTime;
@@ -988,14 +998,15 @@ export class StatsCache {
         return true;
     }
 
-    matchesSolves(solves) {
+    matchesSolves(solves, version = undefined) {
         if (!Array.isArray(solves)) return false;
+        if (version !== undefined && this._version !== version) return false;
         const len = solves.length;
         if (this._solveIds.length !== len) return false;
         if (len === 0) return true;
 
-        // O(1) fast path when the exact same array reference is passed back
-        if (solves === this._solvesRef) {
+        // O(1) fast path when both the array reference and caller-supplied mutation version match
+        if (version !== undefined && solves === this._solvesRef) {
             const lastId = solves[len - 1]?.id != null ? String(solves[len - 1].id) : '';
             if (lastId === this._solveIds[len - 1]) return true;
         }
@@ -1012,6 +1023,7 @@ export class StatsCache {
         }
 
         this._solvesRef = solves;
+        if (version !== undefined) this._version = version;
         return true;
     }
 

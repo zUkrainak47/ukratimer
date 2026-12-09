@@ -590,8 +590,12 @@ function initSaveRecoveryNotice() {
         }
     };
     retry.addEventListener('click', () => run(async () => {
-        await sessionManager.retryFailedSolvePersistence();
-        await settings.retryFailedSessionSettingsPersistence();
+        const results = await Promise.allSettled([
+            sessionManager.retryFailedSolvePersistence(),
+            settings.retryFailedSessionSettingsPersistence(),
+        ]);
+        const rejected = results.find((result) => result.status === 'rejected');
+        if (rejected) throw rejected.reason;
     }));
     recover.addEventListener('click', () => run(() => sessionManager.recoverUnsavedSolves()));
     sessionManager.on('saveStateChanged', render);
@@ -4704,7 +4708,7 @@ async function commitSolve(elapsed, penalty = null, { isManual = false, phaseSpl
             return;
         }
     }
-    statsCache.append(solve);
+    statsCache.append(solve, sessionManager.getStatsMutationGeneration());
     const nextScramblePromise = loadNewScramble();
     syncStatsCacheWithFilteredSolves();
     const currentStats = statsCache.getStats();
@@ -7241,6 +7245,12 @@ async function init() {
     }
 
     dailyStreakStore.setTrackingEnabled(normalizeDailyStreakGoal(settings.get('dailyStreakGoal')) > 0);
+    dailyStreakStore.onChange(() => {
+        updateDailyStreakUI();
+        if (isDailyStreakModalOpen()) {
+            refreshDailyStreakModal();
+        }
+    });
 
     sessionManager.on('solveAdded', (solve) => {
         dailyStreakStore.upsertSolve(solve);
@@ -11002,9 +11012,14 @@ function maybeShowNewBestAlert(previousStats, currentStats) {
 }
 
 // ──── UI Refresh ────
+function statsCacheMatches(solves) {
+    return statsCache.matchesSolves(solves, sessionManager.getStatsMutationGeneration());
+}
+
 function syncStatsCacheWithFilteredSolves(solves = sessionManager.getFilteredSolves(), { force = false } = {}) {
-    if (force || !statsCache.matchesSolves(solves)) {
-        statsCache.rebuild(solves);
+    const generation = sessionManager.getStatsMutationGeneration();
+    if (force || !statsCache.matchesSolves(solves, generation)) {
+        statsCache.rebuild(solves, generation);
         summaryRowsCache = { signature: '', rows: [] };
         rollingStatSummaryCache.clear();
     }
@@ -11091,7 +11106,7 @@ function getSearchMatchedSolveIndices(solves, filters = searchFilters) {
         return matched;
     }
 
-    const cachedTimes = compiled.hasTimeFilter && statsCache.matchesSolves(solves)
+    const cachedTimes = compiled.hasTimeFilter && statsCacheMatches(solves)
         ? statsCache.getTimes()
         : null;
     const matched = [];
@@ -11139,7 +11154,7 @@ function getGraphDistributionSourceData(solves) {
     const activeSolves = sessionManager.getFilteredSolves();
     const requestedSource = getSelectedMainStatsSource(activeSolves);
     const sourceContext = getMainStatsSourceContextForSolves(solves, requestedSource);
-    const cache = sourceContext.source === MAIN_STATS_SOURCE_TIME && statsCache.matchesSolves(solves)
+    const cache = sourceContext.source === MAIN_STATS_SOURCE_TIME && statsCacheMatches(solves)
         ? statsCache
         : buildStatsCacheForTimes(solves, sourceContext.times);
 
@@ -11249,7 +11264,8 @@ function rebuildStatsCache() {
 function updateSolveInStatsCache(solve, updateInfo = {}) {
     invalidatePhaseSourceTimeColumnWidthCache();
     const solves = sessionManager.getFilteredSolves();
-    if (!statsCache.matchesSolves(solves)) {
+    const nextGeneration = sessionManager.getStatsMutationGeneration();
+    if (!statsCache.matchesSolves(solves, nextGeneration - 1)) {
         syncStatsCacheWithFilteredSolves(solves, { force: true });
         return;
     }
@@ -11276,7 +11292,7 @@ function updateSolveInStatsCache(solve, updateInfo = {}) {
 
     if (filteredIndex === -1) return;
 
-    if (statsCache.updateAt(filteredIndex, solve)) {
+    if (statsCache.updateAt(filteredIndex, solve, nextGeneration)) {
         summaryRowsCache = { signature: '', rows: [] };
         rollingStatSummaryCache.clear();
         return;
@@ -11435,7 +11451,7 @@ function syncMultiPhaseBodyClass(phaseCount = getConfiguredPhaseCount()) {
 
 function getMaxSolvePhaseCount(solves = sessionManager.getFilteredSolves()) {
     if (!Array.isArray(solves) || solves.length === 0) return 0;
-    if (statsCache.matchesSolves(solves)) {
+    if (statsCacheMatches(solves)) {
         return statsCache.getMaxPhaseCount();
     }
 
@@ -11570,7 +11586,7 @@ function getSingleDetailLabelForMainStatsSource(source, isBest = false) {
 }
 
 function getMainStatsSourceTimes(solves, source = selectedMainStatsSource) {
-    if (source === MAIN_STATS_SOURCE_TIME && statsCache.matchesSolves(solves)) {
+    if (source === MAIN_STATS_SOURCE_TIME && statsCacheMatches(solves)) {
         return statsCache.getTimes();
     }
 
@@ -11601,7 +11617,7 @@ function getMeanFiniteValue(values) {
 }
 
 function getMainStatsSourceContext(solves, source = getSelectedMainStatsSource(solves)) {
-    if (source === MAIN_STATS_SOURCE_TIME && statsCache.matchesSolves(solves)) {
+    if (source === MAIN_STATS_SOURCE_TIME && statsCacheMatches(solves)) {
         const times = statsCache.getTimes();
         const validCount = statsCache.getValidCount();
         return {
@@ -12072,7 +12088,7 @@ function updateDelta(solves) {
 
     const currentIndex = solves.length - 1;
     const current = solves[currentIndex];
-    const usesStatsCache = statsCache.matchesSolves(solves);
+    const usesStatsCache = statsCacheMatches(solves);
     const times = usesStatsCache ? statsCache.getTimes() : solves.map((solve) => getEffectiveTime(solve));
     const curTime = times[currentIndex];
 
@@ -14109,7 +14125,7 @@ function renderSolvesTable(solves, stats) {
     const rollingStatValues = new Map();
     const rollingStatBestFlags = new Map();
     configuredColumns.forEach(({ type }) => {
-        if (source === MAIN_STATS_SOURCE_TIME && statsCache.matchesSolves(solves)) {
+        if (source === MAIN_STATS_SOURCE_TIME && statsCacheMatches(solves)) {
             rollingStatValues.set(type, statsCache.getRollingStatValues(type));
             rollingStatBestFlags.set(type, statsCache.getRollingStatNewBestFlags(type));
             return;
@@ -15611,6 +15627,7 @@ function initSearchMenu() {
 
     document.addEventListener('keydown', (event) => {
         if (event.code !== 'Escape' || !isSearchActive) return;
+        if (hasBlockingOverlayOpen() || isSettingsPanelBlocking()) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         toggleSearchMenu(false);

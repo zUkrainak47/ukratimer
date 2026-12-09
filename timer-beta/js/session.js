@@ -234,6 +234,8 @@ class SessionManager extends EventEmitter {
         this._ready = false;
         this._pendingSolvePersistence = new Set();
         this._failedSolvePersistence = new Map();
+        this._deletedUnsavedSolveIds = new Set();
+        this._skippedDeletedSolveIds = new Set();
         const recoverySolves = load('unsavedSolves', []);
         this._recoverySessionMetadata = new Map();
         this._unsavedSolves = new Map((Array.isArray(recoverySolves) ? recoverySolves : [])
@@ -245,6 +247,7 @@ class SessionManager extends EventEmitter {
         this._hasRecoveryBackup = this._unsavedSolves.size > 0;
         this._persistenceChain = Promise.resolve();
         this._solveMutationGeneration = 0;
+        this._statsMutationGeneration = 0;
         registerBeforeDataExportHook(() => this.waitForPendingSolvePersistence());
     }
 
@@ -363,6 +366,8 @@ class SessionManager extends EventEmitter {
                     session.storageChunksCanonical = false;
                     if (session.solvesLoaded && !session.solves.some((existing) => existing.id === id)) {
                         setSessionSolves(session, session.solves.concat(solve).sort(compareSolvesByTimestamp), true, { storageChunksCanonical: false });
+                    } else if (!session.solvesLoaded) {
+                        session.solveCount += 1;
                     }
                 }
                 this._persistAddedSolve(session || { id: solve.sessionId, storageRevision: 0 }, solve);
@@ -441,6 +446,13 @@ class SessionManager extends EventEmitter {
             const session = this._sessions.find(s => s.id === sessionId);
             if (!session) return;
             const generationBeforeRead = this._solveMutationGeneration;
+            // Snapshot failed edits before reading: a retry can finish while this read is in flight.
+            const failedSolveUpdates = new Map();
+            for (const operation of this._failedSolvePersistence.keys()) {
+                if (operation.solveUpdate?.sessionId === sessionId) {
+                    failedSolveUpdates.set(operation.solveId, cloneSolveForPersistence(operation.solveUpdate));
+                }
+            }
             const {
                 solves: storedSolves,
                 storageChunksCanonical,
@@ -450,7 +462,15 @@ class SessionManager extends EventEmitter {
                 continue;
             }
             if (!this._sessions.includes(session)) return;
-            let solves = storedSolves;
+            let hasFailedSolveUpdates = false;
+            let solves = failedSolveUpdates.size > 0
+                ? storedSolves.map((solve) => {
+                    const update = failedSolveUpdates.get(solve.id);
+                    if (!update) return solve;
+                    hasFailedSolveUpdates = true;
+                    return update;
+                })
+                : storedSolves;
             const unsaved = Array.from(this._unsavedSolves.values()).filter((solve) => solve.sessionId === sessionId);
             if (unsaved.length > 0) {
                 const byId = new Map(solves.map((solve) => [solve.id, solve]));
@@ -458,8 +478,9 @@ class SessionManager extends EventEmitter {
                 solves = Array.from(byId.values()).sort(compareSolvesByTimestamp);
             }
             session.storageRevision = storageRevision;
-            session.storageDiverged = unsaved.length > 0;
-            setSessionSolves(session, solves, true, { storageChunksCanonical: unsaved.length === 0 && storageChunksCanonical });
+            session.storageDiverged = unsaved.length > 0 || hasFailedSolveUpdates;
+            setSessionSolves(session, solves, true, { storageChunksCanonical: !session.storageDiverged && storageChunksCanonical });
+            this._statsMutationGeneration += 1;
             return;
         }
     }
@@ -628,6 +649,7 @@ class SessionManager extends EventEmitter {
         this._sessions = this._sessions.filter(s => s.id !== id);
         const deletePersistence = this._enqueueSolvePersistence(() => db.deleteSession(id), {
             retryOnFailure: false,
+            sessionIds: [id],
             warningMessage: 'Could not persist session solve deletion:',
         });
         try {
@@ -700,18 +722,33 @@ class SessionManager extends EventEmitter {
 
     async retryFailedSolvePersistence() {
         const retry = this._enqueueSolvePersistence(async () => {
-            for (const [operation] of this._failedSolvePersistence) {
+            const failedDeletedSessionErrors = new Map();
+            let firstDeferredError = null;
+            for (const operation of Array.from(this._failedSolvePersistence.keys())) {
+                if (!this._failedSolvePersistence.has(operation)) continue;
+                const deletedSessionId = operation.sessionIds?.find((id) => failedDeletedSessionErrors.has(id));
+                if (deletedSessionId) {
+                    this._failedSolvePersistence.set(operation, failedDeletedSessionErrors.get(deletedSessionId));
+                    this.emit('saveStateChanged');
+                    continue;
+                }
                 try {
                     const result = await operation.taskFn();
                     this._failedSolvePersistence.delete(operation);
                     operation.onPersisted?.(result);
                 } catch (error) {
                     this._failedSolvePersistence.set(operation, error);
+                    if (error?.code === 'SESSION_DELETED') {
+                        if (error.sessionId) failedDeletedSessionErrors.set(error.sessionId, error);
+                        if (!firstDeferredError) firstDeferredError = error;
+                        continue;
+                    }
                     throw error;
                 } finally {
                     this.emit('saveStateChanged');
                 }
             }
+            if (firstDeferredError) throw firstDeferredError;
         }, { retryOnFailure: false, allowFailed: true });
         await retry;
     }
@@ -724,9 +761,10 @@ class SessionManager extends EventEmitter {
                 .map((error) => error.sessionId));
             const first = Array.from(this._unsavedSolves.values()).find((solve) => deletedSessionIds.has(solve.sessionId));
             if (!first) return 0;
+            const originalSessionId = first.sessionId;
             // Recover one original session at a time so different puzzle types stay separate.
-            const originals = Array.from(this._unsavedSolves.values()).filter((solve) => solve.sessionId === first.sessionId);
-            const source = this.getSessionById(first.sessionId) || this._recoverySessionMetadata.get(first.sessionId);
+            const originals = Array.from(this._unsavedSolves.values()).filter((solve) => solve.sessionId === originalSessionId);
+            const source = this.getSessionById(originalSessionId) || this._recoverySessionMetadata.get(originalSessionId);
             const session = {
                 id: generateId(), name: 'Recovered solves', createdAt: Date.now(),
                 order: this._getNextSessionOrder(),
@@ -737,7 +775,7 @@ class SessionManager extends EventEmitter {
             const copies = originals.map((solve) => ({ ...cloneSolveForPersistence(solve), sessionId: session.id }));
             copies.sort(compareSolvesByTimestamp);
             await db.addSessionWithSolves(this._serializeSession(session), copies);
-            this._sessions = this._sessions.filter((existing) => existing.id !== first.sessionId);
+            this._sessions = this._sessions.filter((existing) => existing.id !== originalSessionId);
             const recoveredIds = new Set(originals.map((solve) => solve.id));
             for (const existing of this._sessions) {
                 const remaining = existing.solves.filter((solve) => !recoveredIds.has(solve.id));
@@ -748,8 +786,15 @@ class SessionManager extends EventEmitter {
                 this._unsavedSolves.delete(solve.id);
             }
             this._persistUnsavedSolves();
-            for (const [operation] of this._failedSolvePersistence) {
-                if (recoveredIds.has(operation.solveId)) this._failedSolvePersistence.delete(operation);
+            for (const [operation, error] of this._failedSolvePersistence) {
+                const matchesSolve = recoveredIds.has(operation.solveId);
+                const matchesDeletedSession = error?.code === 'SESSION_DELETED'
+                    && error.sessionId === originalSessionId
+                    && Array.isArray(operation.sessionIds)
+                    && operation.sessionIds.every((id) => id === originalSessionId);
+                if (matchesSolve || matchesDeletedSession) {
+                    this._failedSolvePersistence.delete(operation);
+                }
             }
             session.storageRevision = 1;
             setSessionSolves(session, copies, true, { storageChunksCanonical: true });
@@ -776,20 +821,64 @@ class SessionManager extends EventEmitter {
         return this._solveMutationGeneration;
     }
 
-    _markSolveDataMutation() {
+    getStatsMutationGeneration() {
+        return this._statsMutationGeneration;
+    }
+
+    _markSolveDataMutation({ affectsStats = true } = {}) {
         this._solveMutationGeneration += 1;
+        if (affectsStats) {
+            this._statsMutationGeneration += 1;
+        }
         return this._solveMutationGeneration;
+    }
+
+    _findBlockingPersistenceError(sessionIds = null) {
+        if (this._failedSolvePersistence.size === 0) return null;
+        const normalizedIds = Array.isArray(sessionIds) && sessionIds.length > 0
+            ? new Set(sessionIds.filter(Boolean))
+            : null;
+        for (const [operation, error] of this._failedSolvePersistence) {
+            if (error?.code !== 'SESSION_DELETED') return error;
+            if (!normalizedIds) return error;
+            if (error.sessionId && normalizedIds.has(error.sessionId)) return error;
+            if (Array.isArray(operation.sessionIds) && operation.sessionIds.some((id) => normalizedIds.has(id))) {
+                return error;
+            }
+        }
+        return null;
     }
 
     _enqueueSolvePersistence(taskFn, {
         onPersisted = null, warningMessage = 'Could not persist solve change:',
-        retryOnFailure = true, allowFailed = false, solveId = null,
+        retryOnFailure = true, allowFailed = false, solveId = null, sessionIds = null,
+        solveUpdate = null,
+        skipIfDeletedUnsaved = false, skipIfSkippedDeleted = false, isSolveInsert = false,
     } = {}) {
-        const operation = { taskFn, onPersisted, solveId };
+        const normalizedSessionIds = Array.isArray(sessionIds)
+            ? sessionIds.filter(Boolean)
+            : null;
+        const operation = { taskFn, onPersisted, solveId, solveUpdate, sessionIds: normalizedSessionIds };
         const run = this._persistenceChain.then(async () => {
+            if (skipIfDeletedUnsaved && solveId && (this._deletedUnsavedSolveIds.has(solveId) || this._skippedDeletedSolveIds.has(solveId))) {
+                // Only skipping an insert proves that no persisted solve needs deleting.
+                if (isSolveInsert) {
+                    this._deletedUnsavedSolveIds.delete(solveId);
+                    this._skippedDeletedSolveIds.add(solveId);
+                }
+                return { skippedDeleted: true };
+            }
+            if (skipIfSkippedDeleted && solveId && this._skippedDeletedSolveIds.has(solveId)) {
+                this._skippedDeletedSolveIds.delete(solveId);
+                this._deletedUnsavedSolveIds.delete(solveId);
+                return { skippedDeleted: true };
+            }
             try {
-                if (!allowFailed && this._failedSolvePersistence.size > 0) {
-                    throw this._failedSolvePersistence.values().next().value;
+                if (!allowFailed) {
+                    const blockingError = this._findBlockingPersistenceError(normalizedSessionIds);
+                    if (blockingError) {
+                        throw blockingError;
+                    }
                 }
                 return await taskFn();
             } catch (error) {
@@ -869,8 +958,23 @@ class SessionManager extends EventEmitter {
     _persistAddedSolve(session, solve) {
         const persistedSolve = cloneSolveForPersistence(solve);
         this._enqueueSolvePersistence(async () => {
+            if (this._deletedUnsavedSolveIds.has(solve.id)) {
+                this._deletedUnsavedSolveIds.delete(solve.id);
+                this._skippedDeletedSolveIds.add(solve.id);
+                return { skippedDeleted: true };
+            }
             const expectedNextRevision = session.storageRevision + 1;
-            const result = await db.addSolve(persistedSolve);
+            let result;
+            try {
+                result = await db.addSolve(persistedSolve);
+            } catch (error) {
+                if (this._deletedUnsavedSolveIds.has(solve.id)) {
+                    this._deletedUnsavedSolveIds.delete(solve.id);
+                    this._skippedDeletedSolveIds.add(solve.id);
+                    return { skippedDeleted: true };
+                }
+                throw error;
+            }
             if (Number.isFinite(result?.storageRevision)) {
                 if (result.storageRevision !== expectedNextRevision) {
                     session.storageDiverged = true;
@@ -878,6 +982,11 @@ class SessionManager extends EventEmitter {
                 }
                 session.storageRevision = result.storageRevision;
             } else {
+                if (this._deletedUnsavedSolveIds.has(solve.id)) {
+                    this._deletedUnsavedSolveIds.delete(solve.id);
+                    this._skippedDeletedSolveIds.add(solve.id);
+                    return { skippedDeleted: true };
+                }
                 session.storageDiverged = true;
                 session.storageChunksCanonical = false;
                 const error = new Error('This session was deleted in another tab. Save the unsaved solves in a new session.');
@@ -894,8 +1003,11 @@ class SessionManager extends EventEmitter {
             return result;
         }, {
             solveId: solve.id,
+            sessionIds: [session.id],
+            skipIfDeletedUnsaved: true,
+            isSolveInsert: true,
             onPersisted: (result) => {
-                if (Number.isFinite(result?.storageRevision)) {
+                if (Number.isFinite(result?.storageRevision) && !this._deletedUnsavedSolveIds.has(solve.id)) {
                     this.emit('solvePersisted', solve);
                 }
             },
@@ -929,6 +1041,9 @@ class SessionManager extends EventEmitter {
         const persistedSolve = cloneSolveForPersistence(solve);
         const solveIndex = location.index;
         this._enqueueSolvePersistence(async () => {
+            if (this._deletedUnsavedSolveIds.has(solveId) || this._skippedDeletedSolveIds.has(solveId)) {
+                return { skippedDeleted: true };
+            }
             session = this._findSolveLocation(solveId)?.session || session;
             persistedSolve.sessionId = session.id;
             const expectedNextRevision = session.storageRevision + 1;
@@ -946,6 +1061,9 @@ class SessionManager extends EventEmitter {
             return result;
         }, {
             solveId,
+            sessionIds: [session.id],
+            solveUpdate: persistedSolve,
+            skipIfDeletedUnsaved: true,
             warningMessage: 'Could not persist solve penalty:',
         });
         this.emit('solveUpdated', solve, {
@@ -961,12 +1079,15 @@ class SessionManager extends EventEmitter {
         const solve = location?.solve;
         let session = location?.session;
         if (!solve || !session) return;
-        this._markSolveDataMutation();
+        this._markSolveDataMutation({ affectsStats: false });
         solve.comment = comment;
         if (this._unsavedSolves.has(solveId)) this._persistUnsavedSolves();
         const persistedSolve = cloneSolveForPersistence(solve);
         const solveIndex = location.index;
         this._enqueueSolvePersistence(async () => {
+            if (this._deletedUnsavedSolveIds.has(solveId) || this._skippedDeletedSolveIds.has(solveId)) {
+                return { skippedDeleted: true };
+            }
             session = this._findSolveLocation(solveId)?.session || session;
             persistedSolve.sessionId = session.id;
             const expectedNextRevision = session.storageRevision + 1;
@@ -984,6 +1105,9 @@ class SessionManager extends EventEmitter {
             return result;
         }, {
             solveId,
+            sessionIds: [session.id],
+            solveUpdate: persistedSolve,
+            skipIfDeletedUnsaved: true,
             warningMessage: 'Could not persist solve comment:',
         });
         this.emit('solveUpdated', solve, {
@@ -1014,6 +1138,12 @@ class SessionManager extends EventEmitter {
             this.emit('solveDeleted', solveId);
             return;
         }
+        const wasUnsavedInFlight = this._unsavedSolves.has(solveId);
+        if (wasUnsavedInFlight) {
+            this._deletedUnsavedSolveIds.add(solveId);
+            this._unsavedSolves.delete(solveId);
+            this._persistUnsavedSolves();
+        }
         const previousCount = session.solves.length;
         const canReusePrefix = session.storageChunksCanonical === true && session.isSortedByTimestamp !== false;
         this._markSolveDataMutation();
@@ -1023,6 +1153,12 @@ class SessionManager extends EventEmitter {
         const solvesSnapshot = session.solves.slice();
         const isSorted = session.isSortedByTimestamp !== false;
         this._enqueueSolvePersistence(async () => {
+            if (wasUnsavedInFlight && this._skippedDeletedSolveIds.has(solveId)) {
+                this._skippedDeletedSolveIds.delete(solveId);
+                this._deletedUnsavedSolveIds.delete(solveId);
+                return { skippedDeleted: true };
+            }
+            this._deletedUnsavedSolveIds.delete(solveId);
             const result = await db.commitBulkSessionChanges([
                 {
                     kind: 'replace',
@@ -1048,6 +1184,9 @@ class SessionManager extends EventEmitter {
             }
             return result;
         }, {
+            solveId,
+            sessionIds: [session.id],
+            skipIfSkippedDeleted: wasUnsavedInFlight,
             warningMessage: 'Could not persist solve deletion:',
         });
         this.emit('solveDeleted', solveId);
@@ -1074,7 +1213,9 @@ class SessionManager extends EventEmitter {
         const targetCanReusePrefix = targetSession.storageChunksCanonical === true && targetSession.isSortedByTimestamp !== false;
 
         const [solve] = sourceSession.solves.splice(sourceIndex, 1);
-        const shouldSyncTargetSolves = Boolean(targetSession.solvesLoaded || targetSession.solveCount === 0);
+        const shouldSyncTargetSolves = Boolean(
+            targetSession.solvesLoaded || (targetSession.solveCount === 0 && !targetSession.storageDiverged),
+        );
         const wasTargetSolvesLoaded = targetSession.solvesLoaded;
 
         sourceSession.solveCount = sourceSession.solves.length;
@@ -1165,6 +1306,7 @@ class SessionManager extends EventEmitter {
                 return result;
             }, {
                 retryOnFailure: false,
+                sessionIds: [sourceSession.id, targetSession.id],
                 warningMessage: 'Could not persist solve move:',
             });
             await movePersistence;
@@ -1292,6 +1434,7 @@ class SessionManager extends EventEmitter {
                 return result;
             }, {
                 retryOnFailure: false,
+                sessionIds: [session.id],
                 warningMessage: 'Could not persist bulk solve deletion:',
             });
             await deletePersistence;
@@ -1368,7 +1511,9 @@ class SessionManager extends EventEmitter {
         const targetCanReusePrefix = targetSession.storageChunksCanonical === true && targetSession.isSortedByTimestamp !== false;
 
         this._markSolveDataMutation();
-        const shouldSyncTargetSolves = Boolean(targetSession.solvesLoaded || targetSession.solveCount === 0);
+        const shouldSyncTargetSolves = Boolean(
+            targetSession.solvesLoaded || (targetSession.solveCount === 0 && !targetSession.storageDiverged),
+        );
 
         sourceSession.solves = remainingSolves;
         sourceSession.solveCount = remainingSolves.length;
@@ -1481,6 +1626,7 @@ class SessionManager extends EventEmitter {
                 return result;
             }, {
                 retryOnFailure: false,
+                sessionIds: [sourceSession.id, targetSession.id],
                 warningMessage: 'Could not persist bulk solve move:',
             });
             await movePersistence;

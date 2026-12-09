@@ -1153,8 +1153,10 @@ class Settings extends EventEmitter {
     }
 
     async waitForPendingSessionSettingsPersistence({ throwOnError = false } = {}) {
-        while (this._pendingSessionPersistence.size > 0) {
-            await Promise.allSettled(Array.from(this._pendingSessionPersistence));
+        while (this._pendingSessionPersistence.size > 0 || this._retrySessionPersistencePromise) {
+            const pending = Array.from(this._pendingSessionPersistence);
+            if (this._retrySessionPersistencePromise) pending.push(this._retrySessionPersistencePromise);
+            await Promise.allSettled(pending);
         }
         if (throwOnError && this.hasSessionSettingsSaveFailure()) {
             throw new Error('Some settings have not been saved. Retry saving before reloading.');
@@ -1168,7 +1170,10 @@ class Settings extends EventEmitter {
     async retryFailedSessionSettingsPersistence() {
         if (this._retrySessionPersistencePromise) return this._retrySessionPersistencePromise;
         const retry = (async () => {
-            await this.waitForPendingSessionSettingsPersistence();
+            // Drain original writes only; the public save barrier also waits for this retry.
+            while (this._pendingSessionPersistence.size > 0) {
+                await Promise.allSettled(Array.from(this._pendingSessionPersistence));
+            }
             // Replay later successful writes too, so retrying an older snapshot cannot undo them.
             while (this._sessionPersistenceOperations.length > 0) {
                 const operation = this._sessionPersistenceOperations[0];

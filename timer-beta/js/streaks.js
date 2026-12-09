@@ -232,6 +232,25 @@ export class DailyStreakStore {
         this._preInitMutations = [];
         this._persistTimer = 0;
         this._trackingEnabled = true;
+        this._changeListeners = new Set();
+    }
+
+    onChange(listener) {
+        if (typeof listener !== 'function') return () => {};
+        this._changeListeners.add(listener);
+        return () => {
+            this._changeListeners.delete(listener);
+        };
+    }
+
+    _emitChange() {
+        this._changeListeners.forEach((listener) => {
+            try {
+                listener(this);
+            } catch (error) {
+                console.warn('DailyStreakStore change listener failed:', error);
+            }
+        });
     }
 
     setTrackingEnabled(enabled) {
@@ -321,6 +340,7 @@ export class DailyStreakStore {
                     this.replaceDayEntries(entries, { persist: false });
                     this._replayMutations(replayLog);
                     saveCachedDayCounts(this._dayCounts);
+                    this._emitChange();
                 } else {
                     this._dayEntriesLoaded = true;
                     this._preInitMutations.length = 0;
@@ -393,6 +413,7 @@ export class DailyStreakStore {
                 this.replaceAll(solves, { persist: false });
                 this._replayMutations(replayLog);
                 saveCachedDayCounts(this._dayCounts);
+                this._emitChange();
                 return this;
             })
             .finally(() => {

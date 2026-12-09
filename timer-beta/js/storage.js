@@ -103,7 +103,7 @@ function _normalizeImportMode(mode) {
 async function _replaceImportedData(
     dbSessions,
     dbSolves,
-    { source = 'backup', onProgress = null, processedOffset = 0, totalWork = processedOffset + 1 + dbSessions.length + dbSolves.length } = {},
+    { source = 'backup', mode = IMPORT_MODE_REWRITE, onProgress = null, processedOffset = 0, totalWork = processedOffset + 1 + dbSessions.length + dbSolves.length } = {},
 ) {
     await db.replaceAllData(dbSessions, dbSolves, {
         onProgress: ({ stage, completed, total }) => {
@@ -122,6 +122,7 @@ async function _replaceImportedData(
             });
         },
     });
+    if (mode === IMPORT_MODE_REWRITE) remove('unsavedSolves');
 }
 
 function _stripLocalOnlySettingScopes(scopeMap) {
@@ -1377,6 +1378,7 @@ export async function importAll(data, { mode = IMPORT_MODE_REWRITE, onProgress =
 
     await _replaceImportedData(finalSessions, finalSolves, {
         source: 'backup',
+        mode: importMode,
         onProgress,
         processedOffset: parseTotal,
         totalWork,
@@ -1763,6 +1765,7 @@ export async function importSessionCsv(text, { mode = IMPORT_MODE_REWRITE, onPro
 
     await _replaceImportedData(finalSessions, finalSolves, {
         source: 'csv',
+        mode: importMode,
         onProgress: writeProgress,
     });
 
@@ -3037,6 +3040,7 @@ export async function importCsTimer(csData, { mode = IMPORT_MODE_REWRITE, onProg
 
     await _replaceImportedData(finalSessions, finalSolves, {
         source: 'cstimer',
+        mode: importMode,
         onProgress,
         processedOffset: parseTotal,
         totalWork,

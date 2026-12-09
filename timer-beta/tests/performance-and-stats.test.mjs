@@ -1311,6 +1311,35 @@ test('SessionManager.setActiveSession, ensureSessionSolvesLoaded, and deleteSess
         await ensurePromise;
         assert.deepEqual(sm.getSessionById('s1').solves.map((s) => s.id), ['a']);
 
+        // An edit skipped after an in-flight insert succeeds must not skip the DB deletion.
+        for (const edit of [
+            (id) => sm.togglePenalty(id, '+2'),
+            (id) => sm.togglePenalty(id, 'DNF'),
+            (id) => sm.setSolveComment(id, 'Discard this solve'),
+        ]) {
+            const releasePendingAdd = armWritePause();
+            const pendingSolve = sm.addSolve(9300, 'R U');
+            try {
+                await new Promise((resolve) => setImmediate(resolve));
+                assert.equal(pauseNextWriteGate, null, 'the insert must have entered its DB transaction');
+                edit(pendingSolve.id);
+                sm.deleteSolve(pendingSolve.id);
+            } finally {
+                releasePendingAdd();
+            }
+            await sm.waitForPendingSolvePersistence({ throwOnError: true });
+            assert.equal(sm.getAllSolves().some((solve) => solve.id === pendingSolve.id), false);
+            assert.equal((await dbMod.getSolvesBySession('s1')).some((solve) => solve.id === pendingSolve.id), false,
+                'an edited, deleted solve must not reappear after loading persisted data');
+        }
+
+        const neverInserted = sm.addSolve(9400, 'U R');
+        sm.togglePenalty(neverInserted.id, '+2');
+        sm.deleteSolve(neverInserted.id);
+        await sm.waitForPendingSolvePersistence({ throwOnError: true });
+        assert.deepEqual((await dbMod.getSolvesBySession('s1')).map((solve) => solve.id), ['a'],
+            'editing and deleting before the insert starts must still skip both insert and deletion');
+
         // 3. deleteSession() immediately after addSolve() leaves zero orphaned solveChunks
         await sm.setActiveSession('s3');
         const releaseAddBeforeDelete = armWritePause();
@@ -1885,7 +1914,7 @@ test('StatsCache.getRollingStatValueAt avoids eager series builds, handles NaN/O
     }
 });
 
-test('db.updateSession skips deleted sessions, SessionManager handles storageDiverged/deleted addSolve, and DailyStreakStore cancels persist timers & rejects unknown updates', async () => {
+test('db.updateSession skips deleted sessions, SessionManager handles storageDiverged/deleted addSolve, and DailyStreakStore cancels persist timers & rejects unknown updates', async (t) => {
     const prevIndexedDB = globalThis.indexedDB;
     const prevIDBKeyRange = globalThis.IDBKeyRange;
     const prevLocalStorage = globalThis.localStorage;
@@ -2147,6 +2176,58 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
         assert.equal(retrySolves.find((solve) => solve.id === retryFirst.id).comment, 'Latest edit');
         assert.equal(retryManager.getSolveSaveState().failedCount, 0);
 
+        await t.test('failed solve edits survive session switches, retry, and an unrelated chunk rewrite', async () => {
+            const originalSessionId = retryManager.getActiveSessionId();
+            const otherSession = await retryManager.createSession('Other session');
+            await retryManager.setActiveSession(originalSessionId);
+            const unrelated = retryManager.addSolve(16000, 'L U');
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+
+            failWrites = true;
+            retryManager.togglePenalty(retryFirst.id, 'DNF');
+            retryManager.setSolveComment(retrySecond.id, 'First failed comment');
+            retryManager.setSolveComment(retrySecond.id, 'Retain this failed edit');
+            await retryManager.waitForPendingSolvePersistence();
+            failWrites = false;
+
+            // Repeated reads must retain the latest failed snapshot until it is retried.
+            for (let i = 0; i < 2; i += 1) {
+                await retryManager.setActiveSession(otherSession.id);
+                await retryManager.setActiveSession(originalSessionId);
+            }
+            const afterSwitch = retryManager.getAllSolves().map((solve) => ({ ...solve }));
+            await retryManager.retryFailedSolvePersistence();
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+            const afterRetry = retryManager.getAllSolves().map((solve) => ({ ...solve }));
+
+            retryManager.deleteSolve(unrelated.id);
+            await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+            const storedSolves = await dbMod.getSolvesBySession(originalSessionId);
+            for (const [stage, solves] of [['switch', afterSwitch], ['retry', afterRetry], ['chunk rewrite', storedSolves]]) {
+                assert.equal(solves.find((solve) => solve.id === retryFirst.id).penalty, 'DNF', `penalty must survive ${stage}`);
+                assert.equal(solves.find((solve) => solve.id === retrySecond.id).comment, 'Retain this failed edit',
+                    `latest comment must survive ${stage}`);
+            }
+        });
+
+        // A retry discovering a deleted session must replace older errors on skipped edits too.
+        failWrites = true;
+        const unsavedBeforeDeletion = retryManager.addSolve(14000, 'R F');
+        retryManager.togglePenalty(retryFirst.id, 'DNF');
+        await retryManager.waitForPendingSolvePersistence();
+        failWrites = false;
+        await dbMod.deleteSession(retryManager.getActiveSessionId());
+        await assert.rejects(retryManager.retryFailedSolvePersistence(), { code: 'SESSION_DELETED' });
+        assert.equal(await retryManager.recoverUnsavedSolves(), 1);
+        await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+        assert.equal(retryManager.getSolveSaveState().failedCount, 0,
+            'recovering a deleted session must also clear edits skipped during retry');
+        assert.equal((await dbMod.getAllData()).solves.some((solve) => solve.id === unsavedBeforeDeletion.id), true);
+        const afterRecovery = retryManager.addSolve(15000, 'F R');
+        await retryManager.waitForPendingSolvePersistence({ throwOnError: true });
+        assert.equal((await dbMod.getAllData()).solves.some((solve) => solve.id === afterRecovery.id), true,
+            'a stale error must not block new saves after recovery');
+
         // Settings failures remain visible even after settling; retries replay later writes as well.
         const { settings: settingsStore } = await import('../js/settings.js?v=2026120905');
         let settingsUnavailable = true;
@@ -2163,6 +2244,73 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
         await settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true });
         assert.equal(storedValue, 2, 'retrying an older settings snapshot must preserve the newer change');
 
+        await t.test('settings save and export barriers wait for retry replay and later queued changes', async () => {
+            let retrying = false;
+            let releaseReplay;
+            const replayGate = new Promise((resolve) => { releaseReplay = resolve; });
+            let startReplay;
+            const replayStarted = new Promise((resolve) => { startReplay = resolve; });
+            await settingsStore._trackPendingSessionPersistence(() => {
+                if (!retrying) throw new Error('Temporary settings failure');
+                storedValue = 1;
+            });
+            await settingsStore._trackPendingSessionPersistence(async () => {
+                if (retrying) {
+                    startReplay();
+                    await replayGate;
+                }
+                storedValue = 2;
+            });
+            retrying = true;
+            const retry = settingsStore.retryFailedSessionSettingsPersistence();
+            await replayStarted;
+            assert.equal(storedValue, 1, 'retry is still restoring the newer snapshot');
+
+            let saveFinished = false;
+            let exportFinished = false;
+            const save = settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true })
+                .then(() => { saveFinished = true; });
+            const { runBeforeDataExportHooks } = await import('../js/storage-kv.js?v=2026120905');
+            const exportBarrier = runBeforeDataExportHooks().then(() => { exportFinished = true; });
+            await settingsStore._trackPendingSessionPersistence(() => { storedValue = 3; });
+            await new Promise(setImmediate);
+            const saveFinishedEarly = saveFinished;
+            const exportFinishedEarly = exportFinished;
+
+            releaseReplay();
+            await Promise.all([retry, save, exportBarrier]);
+            assert.equal(saveFinishedEarly, false, 'reload must wait for active retry writes');
+            assert.equal(exportFinishedEarly, false, 'export must wait for active retry writes');
+            assert.equal(storedValue, 3, 'a change queued during retry must remain the latest value');
+        });
+
+        await t.test('settings save barriers settle and retain the error when a retry fails', async () => {
+            let attempts = 0;
+            let releaseRetry;
+            const retryGate = new Promise((resolve) => { releaseRetry = resolve; });
+            let startRetry;
+            const retryStarted = new Promise((resolve) => { startRetry = resolve; });
+            await settingsStore._trackPendingSessionPersistence(async () => {
+                attempts += 1;
+                if (attempts === 2) {
+                    startRetry();
+                    await retryGate;
+                }
+                if (attempts < 3) throw new Error('Settings still unavailable');
+            });
+            const retryRejected = assert.rejects(settingsStore.retryFailedSessionSettingsPersistence(), /still unavailable/);
+            await retryStarted;
+            const saveRejected = assert.rejects(
+                settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true }), /not been saved/,
+            );
+            const nonStrictSave = settingsStore.waitForPendingSessionSettingsPersistence();
+            releaseRetry();
+            await Promise.all([retryRejected, saveRejected, nonStrictSave]);
+            assert.equal(settingsStore.hasSessionSettingsSaveFailure(), true);
+            await settingsStore.retryFailedSessionSettingsPersistence();
+            await settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true });
+        });
+
         // DailyStreakStore: unknown solve update must not fabricate a day count, and replaceAll cancels pending persist timer
         const store = streaksMod.dailyStreakStore;
         store.setTrackingEnabled(true);
@@ -2176,6 +2324,319 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
         assert.equal(timers.size, 1);
         store.replaceAll([], { persist: false });
         assert.equal(timers.size, 0, 'replaceAll must cancel pending _persistTimer');
+    } finally {
+        fakeDb.onversionchange?.();
+        globalThis.indexedDB = prevIndexedDB;
+        globalThis.IDBKeyRange = prevIDBKeyRange;
+        globalThis.localStorage = prevLocalStorage;
+        globalThis.window = prevWindow;
+        globalThis.document = prevDocument;
+    }
+});
+
+test('SessionManager isolates SESSION_DELETED failures, preserves unloaded recovery counts, drops deleted in-flight solves, and notifies DailyStreakStore on early delete', async (t) => {
+    const prevIndexedDB = globalThis.indexedDB;
+    const prevIDBKeyRange = globalThis.IDBKeyRange;
+    const prevLocalStorage = globalThis.localStorage;
+    const prevWindow = globalThis.window;
+    const prevDocument = globalThis.document;
+
+    const storedLs = new Map();
+    let failWrites = false;
+    const stores = {
+        sessions: new Map(),
+        solveChunks: new Map(),
+        solves: new Map(),
+    };
+
+    function createStoreObj(name, tx) {
+        const map = stores[name];
+        const makeReq = (fn) => {
+            const req = { onsuccess: null, onerror: null, result: undefined };
+            tx._pending += 1;
+            queueMicrotask(() => {
+                try {
+                    req.result = fn();
+                    req.onsuccess?.({ target: req });
+                } catch (err) {
+                    req.error = err;
+                    req.onerror?.({ target: req });
+                    tx.onerror?.({ target: { error: err } });
+                } finally {
+                    tx._finishOne();
+                }
+            });
+            return req;
+        };
+        return {
+            get: (key) => makeReq(() => structuredClone(map.get(key))),
+            getAll: (range) => makeReq(() => {
+                const entries = Array.from(map.entries()).sort(([a], [b]) => (a < b ? -1 : (a > b ? 1 : 0)));
+                return entries
+                    .filter(([k]) => !range || (k >= range.lower && k <= range.upper))
+                    .map(([, v]) => structuredClone(v));
+            }),
+            count: () => makeReq(() => map.size),
+            put: (val) => makeReq(() => {
+                if (failWrites) throw new DOMException('Storage full', 'QuotaExceededError');
+                map.set(val.id, structuredClone(val));
+                return val.id;
+            }),
+            delete: (keyOrRange) => makeReq(() => {
+                if (keyOrRange && typeof keyOrRange === 'object' && 'lower' in keyOrRange) {
+                    for (const k of Array.from(map.keys())) {
+                        if (k >= keyOrRange.lower && k <= keyOrRange.upper) map.delete(k);
+                    }
+                } else {
+                    map.delete(keyOrRange);
+                }
+            }),
+            clear: () => makeReq(() => { map.clear(); }),
+            openCursor: () => {
+                const req = { onsuccess: null, onerror: null, result: null };
+                const entries = Array.from(map.entries());
+                let idx = 0;
+                const step = () => {
+                    tx._pending += 1;
+                    queueMicrotask(() => {
+                        if (idx < entries.length) {
+                            const [k, v] = entries[idx++];
+                            req.result = {
+                                value: structuredClone(v),
+                                delete: () => map.delete(k),
+                                continue: step,
+                            };
+                        } else {
+                            req.result = null;
+                        }
+                        req.onsuccess?.({ target: req });
+                        tx._finishOne();
+                    });
+                };
+                step();
+                return req;
+            },
+            index: () => ({
+                getAll: (sessionId) => makeReq(() => Array.from(map.values())
+                    .filter((v) => v.sessionId === sessionId)
+                    .map((v) => structuredClone(v))),
+                openCursor: (range) => {
+                    const req = { onsuccess: null, onerror: null, result: null };
+                    const matching = Array.from(map.entries())
+                        .filter(([, v]) => !range || v.sessionId === range.lower);
+                    let idx = 0;
+                    const step = () => {
+                        tx._pending += 1;
+                        queueMicrotask(() => {
+                            if (idx < matching.length) {
+                                const [k, v] = matching[idx++];
+                                req.result = {
+                                    value: structuredClone(v),
+                                    delete: () => map.delete(k),
+                                    continue: step,
+                                };
+                            } else {
+                                req.result = null;
+                            }
+                            req.onsuccess?.({ target: req });
+                            tx._finishOne();
+                        });
+                    };
+                    step();
+                    return req;
+                },
+            }),
+        };
+    }
+
+    const fakeDb = {
+        objectStoreNames: { contains: (n) => Object.prototype.hasOwnProperty.call(stores, n) },
+        close() {},
+        transaction(names) {
+            const nameList = Array.isArray(names) ? names : [names];
+            const tx = {
+                objectStoreNames: { contains: (n) => nameList.includes(n) },
+                oncomplete: null,
+                onerror: null,
+                onabort: null,
+                _pending: 0,
+                _completed: false,
+                _finishOne() {
+                    this._pending -= 1;
+                    if (this._pending === 0 && !this._completed) {
+                        this._completed = true;
+                        setTimeout(() => this.oncomplete?.(), 0);
+                    }
+                },
+                objectStore: (n) => createStoreObj(n, tx),
+            };
+            setTimeout(() => {
+                if (tx._pending === 0 && !tx._completed) {
+                    tx._completed = true;
+                    tx.oncomplete?.();
+                }
+            }, 0);
+            return tx;
+        },
+    };
+
+    globalThis.IDBKeyRange = {
+        bound: (lower, upper) => ({ lower, upper }),
+        only: (value) => ({ lower: value, upper: value }),
+    };
+    globalThis.indexedDB = {
+        open: () => {
+            const req = { onupgradeneeded: null, onsuccess: null, onerror: null, onblocked: null, result: fakeDb };
+            queueMicrotask(() => req.onsuccess?.({ target: req }));
+            return req;
+        },
+    };
+    globalThis.localStorage = {
+        getItem: (k) => (storedLs.has(k) ? storedLs.get(k) : null),
+        setItem: (k, v) => storedLs.set(k, String(v)),
+        removeItem: (k) => storedLs.delete(k),
+    };
+    globalThis.window = {
+        setTimeout: (fn, ms) => setTimeout(fn, ms),
+        clearTimeout: (id) => clearTimeout(id),
+    };
+    globalThis.document = {
+        documentElement: { style: { setProperty() {}, removeProperty() {} }, dataset: {} },
+        body: { classList: { toggle() {}, add() {}, remove() {} } },
+        querySelector: () => null,
+        addEventListener() {},
+    };
+
+    try {
+        storedLs.set('cubetimer_db_v2_ready', '1');
+        const dbMod = await import('../js/db.js?v=2026120905');
+        await dbMod.addSession({ id: 'active-s', name: 'Active', createdAt: 1, order: 0, scrambleType: '333', solveCount: 0 });
+        await dbMod.addSession({ id: 'unloaded-s', name: 'Unloaded', createdAt: 2, order: 1, scrambleType: '333', solveCount: 0 });
+        await dbMod.addSolve({ id: 'active-1', sessionId: 'active-s', time: 9000, scramble: 'R', timestamp: 1700000001000 });
+
+        // 1. Seed unsavedSolves with BOTH a deleted session solve AND an unloaded-session solve
+        storedLs.set('cubetimer_activeSessionId', JSON.stringify('active-s'));
+        storedLs.set('cubetimer_unsavedSolves', JSON.stringify([
+            { id: 'deleted-1', sessionId: 'gone-s', time: 8000, scramble: 'U', timestamp: 1700000002000, recoverySession: { scrambleType: '444' } },
+            { id: 'unloaded-1', sessionId: 'unloaded-s', time: 7500, scramble: 'F', timestamp: 1700000003000 },
+        ]));
+
+        const smMod = await import(`../js/session.js?unloadedAndIsolation=${Date.now()}`);
+        const sm = smMod.sessionManager;
+        await sm.init();
+
+        // Intact unloaded session must NOT be blocked by gone-s's SESSION_DELETED error,
+        // and its in-memory solveCount must reflect the recovered solve.
+        assert.equal(sm.getSessionById('unloaded-s').solveCount, 1, 'unloaded session solveCount must include recovered solves');
+        assert.equal((await dbMod.getSolvesBySession('unloaded-s')).map((s) => s.id).join(','), 'unloaded-1');
+
+        // Moving a solve into unloaded-s must NOT drop the recovered solve in memory or DB.
+        await sm.moveSolve('active-1', 'unloaded-s');
+        await sm.ensureSessionSolvesLoaded('unloaded-s');
+        assert.deepEqual(
+            sm.getSessionById('unloaded-s').solves.map((s) => s.id),
+            ['active-1', 'unloaded-1'],
+            'moving into a previously-empty recovered session must keep recovered solves',
+        );
+
+        // 2. While gone-s has a SESSION_DELETED failure, adding a solve in active-s must still succeed immediately.
+        const healthySolve = sm.addSolve(10500, 'R U');
+        await sm.waitForPendingSolvePersistence();
+        assert.equal((await dbMod.getSolvesBySession('active-s')).some((s) => s.id === healthySolve.id), true);
+
+        // Recovering gone-s must clear all failed persistence state cleanly.
+        assert.equal(await sm.recoverUnsavedSolves(), 1);
+        assert.equal(sm.getSolveSaveState().failedCount, 0);
+        await sm.waitForPendingSolvePersistence({ throwOnError: true });
+
+        // 3. Deleting a solve while its addSolve is still in-flight and failing must NOT wedge failures or resurrect it.
+        failWrites = true;
+        const ephemeral = sm.addSolve(11111, 'L D');
+        sm.deleteSolve(ephemeral.id);
+        await sm.waitForPendingSolvePersistence();
+        assert.equal(sm.getSolveSaveState().failedCount, 0, 'deleted in-flight solve must not leave failed persistence ops');
+        assert.equal(sm.getSolveSaveState().unsavedCount, 0, 'deleted in-flight solve must not stay in unsavedSolves');
+        assert.equal(JSON.parse(storedLs.get('cubetimer_unsavedSolves') || '[]').some((s) => s.id === ephemeral.id), false);
+        failWrites = false;
+
+        // 4. DailyStreakStore.deleteSolve() before init() must fire onChange once background init() finishes with updated count.
+        const streaksMod = await import(`../js/streaks.js?earlyDeleteNotify=${Date.now()}`);
+        const dayKey = streaksMod.toDayKey(1700000001000);
+        storedLs.set('cubetimer_dailyStreakDayCountsCache_v1', JSON.stringify({ [dayKey]: 3 }));
+        const freshStore = new streaksMod.DailyStreakStore();
+        assert.equal(freshStore._dayCounts.get(dayKey), 3);
+
+        let changeCount = 0;
+        let resolvedAfterDelete;
+        const notified = new Promise((resolve) => { resolvedAfterDelete = resolve; });
+        freshStore.onChange(() => {
+            changeCount += 1;
+            resolvedAfterDelete();
+        });
+
+        freshStore.deleteSolve('active-1');
+        await notified;
+        assert.equal(changeCount, 1, 'DailyStreakStore must notify listeners after unknown delete triggers init()');
+        // DB has active-1 (deleted in replay), unloaded-1, deleted-1 (recovered), healthySolve; check active-1 was excluded.
+        assert.equal(freshStore._solveDayKeys.has('active-1'), false);
+
+        // 5. StatsCache.matchesSolves rejects in-place array mutations when version mismatches or no version is passed.
+        const { StatsCache } = await import('../js/stats.js?v=2026120905');
+        const arr = [
+            { id: 'a', time: 10000, penalty: null },
+            { id: 'b', time: 11000, penalty: null },
+            { id: 'c', time: 12000, penalty: null },
+        ];
+        const cache = new StatsCache();
+        cache.rebuild(arr, 1);
+        assert.equal(cache.matchesSolves(arr, 1), true);
+        assert.equal(cache.matchesSolves(arr, 2), false, 'version mismatch must invalidate O(1) ref fast-path');
+        // In-place swap of middle element preserving length and ends
+        arr[1] = { id: 'x', time: 5000, penalty: null };
+        assert.equal(cache.matchesSolves(arr), false, 'without version token, matchesSolves must detect in-place mutation');
+
+        const { importAll, importSessionCsv, importCsTimer } = await import('../js/storage.js?v=2026120905');
+        const recoveryBackup = JSON.stringify([{
+            id: 'stale-pre-import', sessionId: 'rewrite-session', time: 9000, scramble: 'R', timestamp: 1000,
+        }]);
+        const backup = {
+            sessions: [{ id: 'rewrite-session', name: 'Imported', createdAt: 1, order: 0, scrambleType: '333', solves: [] }],
+        };
+        const csv = 'Puzzle;Category;Time(millis);Date(millis);Scramble;Penalty;Comment\n333;Imported;10000;1700000000000;R U;0;';
+        const csTimer = { properties: { sessionN: 1 }, session1: [[[0, 10000], 'R U', '', 1700000000]] };
+        for (const [source, importData] of [
+            ['backup', (mode) => importAll(backup, { mode })],
+            ['csv', (mode) => importSessionCsv(csv, { mode })],
+            ['cstimer', (mode) => importCsTimer(csTimer, { mode })],
+        ]) {
+            for (const mode of ['rewrite', 'merge']) {
+                await t.test(`${source} ${mode} handles pre-import recovery data`, async () => {
+                    storedLs.set('cubetimer_unsavedSolves', recoveryBackup);
+                    await importData(mode);
+                    if (mode === 'merge') {
+                        assert.equal(storedLs.get('cubetimer_unsavedSolves'), recoveryBackup,
+                            'Merge must preserve unsaved solves omitted from the persisted dataset');
+                    } else {
+                        assert.equal(storedLs.has('cubetimer_unsavedSolves'), false);
+                        const reloadMod = await import(`../js/session.js?rewriteRecovery=${source}-${Date.now()}`);
+                        await reloadMod.sessionManager.init();
+                        assert.equal(reloadMod.sessionManager.getSolveSaveState().unsavedCount, 0);
+                        assert.equal((await dbMod.getAllData()).solves.some((solve) => solve.id === 'stale-pre-import'), false,
+                            'Rewrite must not replay old recovery data on reload');
+                    }
+                });
+            }
+        }
+        await t.test('failed Rewrite preserves recovery data', async () => {
+            storedLs.set('cubetimer_unsavedSolves', recoveryBackup);
+            failWrites = true;
+            try {
+                await assert.rejects(importAll(backup, { mode: 'rewrite' }), /Storage full/);
+            } finally {
+                failWrites = false;
+            }
+            assert.equal(storedLs.get('cubetimer_unsavedSolves'), recoveryBackup);
+        });
     } finally {
         fakeDb.onversionchange?.();
         globalThis.indexedDB = prevIndexedDB;
