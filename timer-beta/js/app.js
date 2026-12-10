@@ -747,22 +747,70 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
     window.requestAnimationFrame(() => toast.classList.add('visible'));
 }
 
+const APP_BUILD_ID = '2026120905';
+
+function getServiceWorkerBuildId(worker) {
+    return new Promise((resolve) => {
+        const channel = new MessageChannel();
+        let settled = false;
+        const finish = (buildId = null) => {
+            if (settled) return;
+            settled = true;
+            window.clearTimeout(timeoutId);
+            channel.port1.close();
+            channel.port2.close();
+            resolve(buildId);
+        };
+        const timeoutId = window.setTimeout(() => finish(), 1500);
+        channel.port1.onmessage = ({ data }) => finish(typeof data?.buildId === 'string' ? data.buildId : null);
+        try {
+            worker.postMessage({ type: 'GET_BUILD_ID' }, [channel.port2]);
+        } catch (_error) {
+            finish();
+        }
+    });
+}
+
 async function registerServiceWorker() {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
     if (window.location?.protocol === 'file:') return;
 
-    const hadController = Boolean(navigator.serviceWorker.controller);
-
     try {
         const serviceWorkerUrl = new URL('../sw.js?v=2026120905', import.meta.url);
+        const isOwnWorker = (worker) => Boolean(worker?.scriptURL)
+            && new URL(worker.scriptURL).pathname === serviceWorkerUrl.pathname;
+        const hadOwnController = isOwnWorker(navigator.serviceWorker.controller);
         const registration = await navigator.serviceWorker.register(serviceWorkerUrl);
         const watchedWorkers = new WeakSet();
+        const installedWorkers = new WeakSet();
+        const handleWorker = async (worker, { activate = false } = {}) => {
+            if (!isOwnWorker(worker)) return;
+            // scriptURL is not a build identity: an older registration can fetch
+            // new worker contents at its existing URL after a deployment.
+            const buildId = await getServiceWorkerBuildId(worker);
+            if (buildId === APP_BUILD_ID) {
+                if (activate && registration.waiting === worker) {
+                    worker.postMessage({ type: 'SKIP_WAITING' });
+                }
+                return;
+            }
+            if (buildId !== null || hadOwnController) {
+                showServiceWorkerUpdateToast(registration, worker);
+            }
+        };
+        const notify = (worker, options) => {
+            void handleWorker(worker, options).catch((error) => {
+                console.warn('Unable to activate service worker:', error);
+                if (hadOwnController) showServiceWorkerUpdateToast(registration, worker);
+            });
+        };
         const watchInstallingWorker = (installing) => {
             if (!installing || watchedWorkers.has(installing)) return;
             watchedWorkers.add(installing);
             const notifyIfInstalled = () => {
-                if (installing.state === 'installed' && navigator.serviceWorker.controller) {
-                    showServiceWorkerUpdateToast(registration, installing);
+                if (installing.state === 'installed' && !installedWorkers.has(installing)) {
+                    installedWorkers.add(installing);
+                    notify(installing, { activate: true });
                 }
             };
             if (installing.state === 'installed') {
@@ -772,19 +820,18 @@ async function registerServiceWorker() {
             installing.addEventListener('statechange', notifyIfInstalled);
         };
 
-        if (hadController && registration.waiting) {
-            showServiceWorkerUpdateToast(registration, registration.waiting);
+        if (registration.waiting) {
+            installedWorkers.add(registration.waiting);
+            notify(registration.waiting, { activate: true });
         }
 
-        if (hadController && registration.installing) {
+        if (registration.installing) {
             watchInstallingWorker(registration.installing);
         }
 
-        if (hadController) {
-            navigator.serviceWorker.addEventListener('controllerchange', () => {
-                showServiceWorkerUpdateToast(registration, navigator.serviceWorker.controller);
-            });
-        }
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+            notify(navigator.serviceWorker.controller);
+        });
 
         registration.addEventListener('updatefound', () => {
             watchInstallingWorker(registration.installing);
@@ -9057,7 +9104,9 @@ function initScrambleControls() {
             if (!puzzleHasScrambleSubsets(puzzleId)) return;
 
             showScrambleSubsetDropdown(menuEl, puzzleId, { ensureActiveVisible: true });
-            positionScrambleTypeMenu(menuEl, { ensureActiveVisible: true });
+            // Focus fires between pointerdown and click. Keep the option being
+            // focused in place instead of scrolling back to the old selection.
+            positionScrambleTypeMenu(menuEl);
         });
 
         dropdownEl?.addEventListener('click', async (event) => {

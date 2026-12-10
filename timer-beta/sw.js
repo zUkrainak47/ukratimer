@@ -206,6 +206,10 @@ self.addEventListener('activate', (event) => {
 });
 
 self.addEventListener('message', (event) => {
+    if (event.data?.type === 'GET_BUILD_ID') {
+        event.ports?.[0]?.postMessage({ buildId: APP_CACHE_NAME.slice(OWN_APP_CACHE_PREFIX.length) });
+        return;
+    }
     if (event.data?.type === 'SKIP_WAITING') {
         void self.skipWaiting();
     }

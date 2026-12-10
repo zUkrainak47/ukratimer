@@ -9,9 +9,9 @@ const updateToastSource = appSource.slice(
     appSource.indexOf('async function registerServiceWorker()'),
 );
 const registerSwSource = appSource.slice(
-    appSource.indexOf('async function registerServiceWorker()'),
+    appSource.indexOf('const APP_BUILD_ID ='),
     appSource.indexOf('// ──── Solves table virtualization state ────'),
-).replace("new URL('../sw.js?v=2026120905', import.meta.url)", "'https://ukratimer.com/timer-beta/sw.js?v=2026120905'");
+).replace("new URL('../sw.js?v=2026120905', import.meta.url)", "new URL('https://ukratimer.com/timer-beta/sw.js?v=2026120905')");
 
 function deferred() {
     let resolve;
@@ -261,57 +261,118 @@ for (const source of ['solves', 'settings']) {
     });
 }
 
-test('registerServiceWorker watches an already-installing worker without duplicate listeners', async () => {
-    const shownCalls = [];
-    const installingListeners = [];
-    const updateFoundListeners = [];
-    const installing = {
-        state: 'installing',
-        addEventListener(type, listener) {
-            if (type === 'statechange') installingListeners.push(listener);
+function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old', waiting = false, buildId = '2026120905' } = {}) {
+    const shownCalls = [], messages = [], installingListeners = [], updateFoundListeners = [], controllerListeners = [];
+    const timeouts = new Map();
+    let timeoutId = 0;
+    const worker = {
+        // A registration can receive different contents at the same script URL.
+        scriptURL: 'https://ukratimer.com/timer-beta/sw.js?v=2026120905',
+        state: waiting ? 'installed' : 'installing',
+        addEventListener: (_type, listener) => installingListeners.push(listener),
+        postMessage(message, ports) {
+            messages.push(message);
+            if (message.type === 'GET_BUILD_ID' && buildId !== null) ports[0].postMessage({ buildId });
         },
     };
     const registration = {
-        installing,
-        waiting: null,
-        addEventListener(type, listener) {
-            if (type === 'updatefound') updateFoundListeners.push(listener);
-        },
+        installing: waiting ? null : worker,
+        waiting: waiting ? worker : null,
+        addEventListener: (_type, listener) => updateFoundListeners.push(listener),
     };
-    const controller = { id: 'old-controller' };
+    const serviceWorker = {
+        controller: controllerPath ? { scriptURL: `https://ukratimer.com${controllerPath}` } : null,
+        register: async () => registration,
+        addEventListener: (_type, listener) => controllerListeners.push(listener),
+    };
     const context = vm.createContext({
+        URL,
+        MessageChannel: class {
+            constructor() {
+                this.port1 = { onmessage: null, close() {} };
+                this.port2 = {
+                    close() {},
+                    postMessage: (data) => queueMicrotask(() => this.port1.onmessage?.({ data })),
+                };
+            }
+        },
         console: { warn() {} },
-        window: { location: { protocol: 'https:' } },
-        navigator: {
-            serviceWorker: {
-                controller,
-                register: async () => registration,
-                addEventListener() {},
-            },
+        window: {
+            location: { protocol: 'https:' },
+            setTimeout: (callback) => { timeouts.set(++timeoutId, callback); return timeoutId; },
+            clearTimeout: (id) => timeouts.delete(id),
         },
-        showServiceWorkerUpdateToast(reg, worker) {
-            shownCalls.push({ reg, worker });
-        },
+        navigator: { serviceWorker },
+        showServiceWorkerUpdateToast: (reg, notifiedWorker) => shownCalls.push({ reg, worker: notifiedWorker }),
     });
     vm.runInContext(registerSwSource, context);
+    return {
+        register: () => context.registerServiceWorker(),
+        shownCalls, messages, installingListeners, updateFoundListeners,
+        installed() {
+            worker.state = 'installed';
+            registration.waiting = worker;
+            installingListeners.forEach((listener) => listener());
+        },
+        claim() {
+            serviceWorker.controller = worker;
+            controllerListeners.forEach((listener) => listener());
+        },
+        expire: () => [...timeouts.values()].forEach((callback) => callback()),
+    };
+}
 
-    await context.registerServiceWorker();
-    assert.equal(installingListeners.length, 1, 'already-installing worker must be watched immediately');
-    assert.equal(shownCalls.length, 0);
+test('first beta install under a regular controller does not prompt for an update', async () => {
+    const h = createRegistrationHarness({ controllerPath: '/sw.js?v=regular' });
+    await h.register();
+    h.installed();
+    await settle();
+    h.claim();
+    await settle();
+    assert.equal(h.shownCalls.length, 0);
+});
 
-    // Firing updatefound for the same installing worker must not attach a second listener
-    updateFoundListeners.forEach((listener) => listener());
-    assert.equal(installingListeners.length, 1);
+test('a page already running the waiting worker build activates it without a reload notice', async () => {
+    const h = createRegistrationHarness({ waiting: true });
+    await h.register();
+    await settle();
+    assert.equal(h.messages.filter((message) => message.type === 'SKIP_WAITING').length, 1);
+    h.claim();
+    await settle();
+    assert.equal(h.shownCalls.length, 0, 'same-build controllerchange must also stay silent');
+});
 
-    installing.state = 'installed';
-    installingListeners[0]();
-    assert.equal(shownCalls.length, 1);
-    assert.equal(shownCalls[0].worker, installing);
+test('new worker contents at the current script URL still prompt an older page exactly once', async () => {
+    const h = createRegistrationHarness({ buildId: 'future-build' });
+    await h.register();
+    assert.equal(h.installingListeners.length, 1);
+    h.updateFoundListeners.forEach((listener) => listener());
+    assert.equal(h.installingListeners.length, 1, 'do not watch a worker twice');
+    h.installed();
+    h.installed();
+    await settle();
+    assert.equal(h.shownCalls.length, 1);
+    assert.equal(h.messages.some((message) => message.type === 'SKIP_WAITING'), false);
+});
 
-    // If a worker is already in installed state when register() resolves, notify immediately
-    const alreadyInstalled = { state: 'installed', addEventListener() { throw new Error('should not need listener'); } };
-    registration.installing = alreadyInstalled;
-    await context.registerServiceWorker();
-    assert.equal(shownCalls.length, 2);
-    assert.equal(shownCalls[1].worker, alreadyInstalled);
+test('workers without build replies conservatively prompt existing beta pages, but not first visits', async () => {
+    for (const controllerPath of ['/sw.js?v=regular', '/timer-beta/sw.js?v=old', null]) {
+        const h = createRegistrationHarness({ controllerPath, waiting: true, buildId: null });
+        await h.register();
+        h.expire();
+        await settle();
+        assert.equal(h.shownCalls.length, controllerPath?.startsWith('/timer-beta/') ? 1 : 0);
+        assert.equal(h.messages.some((message) => message.type === 'SKIP_WAITING'), false);
+    }
+});
+
+test('the beta worker reports its embedded build independently of its registration URL', () => {
+    const source = fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+    const handlers = new Map(), replies = [];
+    vm.runInNewContext(source, {
+        self: { addEventListener: (type, handler) => handlers.set(type, handler) },
+    });
+    handlers.get('message')({ data: { type: 'GET_BUILD_ID' }, ports: [{ postMessage: (reply) => replies.push(reply) }] });
+    const expectedBuild = appSource.match(/const APP_BUILD_ID = '([^']+)'/)[1];
+    assert.equal(replies[0].buildId, expectedBuild);
 });
