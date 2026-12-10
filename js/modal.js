@@ -1,5 +1,5 @@
-import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatReadableDate, formatDateTime, getEffectiveTime, getSolvePhaseSplits } from './utils.js?v=2026080901';
-import { sessionManager } from './session.js?v=2026080901';
+import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatReadableDate, formatDateTime, getEffectiveTime, getSolvePhaseSplits } from './utils.js?v=2026120906';
+import { sessionManager } from './session.js?v=2026120906';
 
 let _overlay = null;
 let _textarea = null;

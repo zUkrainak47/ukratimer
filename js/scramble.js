@@ -1,7 +1,7 @@
-import { load, save } from './storage.js?v=2026080901';
-import { createSubsetScramble } from './subset-scramblers.js?v=2026080901';
-import { createPllCaseScramble, PLL_CASE_IDS, sanitizePllCaseSelection } from './pll-cases.js?v=2026080901';
-import { createOllCaseScramble, OLL_CASE_IDS, sanitizeOllCaseSelection } from './oll-cases.js?v=2026080901';
+import { load, save } from './storage.js?v=2026120906';
+import { createSubsetScramble } from './subset-scramblers.js?v=2026120906';
+import { createPllCaseScramble, PLL_CASE_IDS, sanitizePllCaseSelection } from './pll-cases.js?v=2026120906';
+import { createOllCaseScramble, OLL_CASE_IDS, sanitizeOllCaseSelection } from './oll-cases.js?v=2026120906';
 
 let randomScrambleForEvent;
 let _cubingInitPromise = null;

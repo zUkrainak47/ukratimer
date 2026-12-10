@@ -1,5 +1,7 @@
-const APP_CACHE_NAME = 'ukratimer-app-v2026080901';
-const RUNTIME_CACHE_NAME = 'ukratimer-runtime-v2026080901';
+const APP_CACHE_NAME = 'ukratimer-regular-app-v2026120906';
+const RUNTIME_CACHE_NAME = 'ukratimer-regular-runtime-v2026120906';
+const OWN_APP_CACHE_PREFIX = 'ukratimer-regular-app-v';
+const OWN_RUNTIME_CACHE_PREFIX = 'ukratimer-regular-runtime-v';
 const USER_ASSET_CACHE_NAME = 'ukratimer-user-assets-v1';
 const LOCAL_BACKGROUND_UPLOAD_PATH_PREFIX = './cached-assets/theme-background-upload-';
 
@@ -9,46 +11,46 @@ const SCRAMBOW_SCRIPT_URL = 'https://unpkg.com/scrambow@1.8.1/dist/scrambow.js';
 const LOCAL_PRECACHE_PATHS = [
     './',
     './index.html',
-    './manifest.webmanifest?v=2026080901',
-    './css/fonts.css?v=2026080901',
-    './css/variables.css?v=2026080901',
-    './css/base.css?v=2026080901',
-    './css/layout.css?v=2026080901',
-    './css/scramble.css?v=2026080901',
-    './css/timer.css?v=2026080901',
-    './css/stats.css?v=2026080901',
-    './css/cube.css?v=2026080901',
-    './css/graph.css?v=2026080901',
-    './css/modal.css?v=2026080901',
-    './css/battle.css?v=2026080901',
-    './css/settings.css?v=2026080901',
-    './js/app.js?v=2026080901',
-    './js/timer.js?v=2026080901',
-    './js/scramble.js?v=2026080901',
-    './js/pll-cases.js?v=2026080901',
-    './js/oll-cases.js?v=2026080901',
-    './js/subset-scramblers.js?v=2026080901',
-    './js/session.js?v=2026080901',
-    './js/setting-scopes.js?v=2026080901',
-    './js/settings.js?v=2026080901',
-    './js/stats.js?v=2026080901',
-    './js/modal.js?v=2026080901',
-    './js/time-entry.js?v=2026080901',
-    './js/crypto-aes128.js?v=2026080901',
-    './js/hardware-stackmat.js?v=2026080901',
-    './js/hardware-bluetooth-timer.js?v=2026080901',
-    './js/cube-display.js?v=2026080901',
-    './js/graph.js?v=2026080901',
-    './js/utils.js?v=2026080901',
-    './js/storage.js?v=2026080901',
-    './js/cstimer-trainer-metadata.mjs?v=2026080901',
-    './js/db.js?v=2026080901',
-    './js/distribution.js?v=2026080901',
-    './js/daily-streak-modal.js?v=2026080901',
-    './js/battle.js?v=2026080901',
-    './js/streaks.js?v=2026080901',
-    './js/google-drive-sync.js?v=2026080901',
-    './js/changelog.js?v=2026080901',
+    './manifest.webmanifest?v=2026120906',
+    './css/fonts.css?v=2026120906',
+    './css/variables.css?v=2026120906',
+    './css/base.css?v=2026120906',
+    './css/layout.css?v=2026120906',
+    './css/scramble.css?v=2026120906',
+    './css/timer.css?v=2026120906',
+    './css/stats.css?v=2026120906',
+    './css/cube.css?v=2026120906',
+    './css/graph.css?v=2026120906',
+    './css/modal.css?v=2026120906',
+    './css/battle.css?v=2026120906',
+    './css/settings.css?v=2026120906',
+    './js/app.js?v=2026120906',
+    './js/timer.js?v=2026120906',
+    './js/scramble.js?v=2026120906',
+    './js/pll-cases.js?v=2026120906',
+    './js/oll-cases.js?v=2026120906',
+    './js/subset-scramblers.js?v=2026120906',
+    './js/session.js?v=2026120906',
+    './js/setting-scopes.js?v=2026120906',
+    './js/settings.js?v=2026120906',
+    './js/stats.js?v=2026120906',
+    './js/modal.js?v=2026120906',
+    './js/time-entry.js?v=2026120906',
+    './js/crypto-aes128.js?v=2026120906',
+    './js/hardware-stackmat.js?v=2026120906',
+    './js/hardware-bluetooth-timer.js?v=2026120906',
+    './js/cube-display.js?v=2026120906',
+    './js/graph.js?v=2026120906',
+    './js/utils.js?v=2026120906',
+    './js/storage.js?v=2026120906',
+    './js/cstimer-trainer-metadata.mjs?v=2026120906',
+    './js/db.js?v=2026120906',
+    './js/distribution.js?v=2026120906',
+    './js/daily-streak-modal.js?v=2026120906',
+    './js/battle.js?v=2026120906',
+    './js/streaks.js?v=2026120906',
+    './js/google-drive-sync.js?v=2026120906',
+    './js/changelog.js?v=2026120906',
     './resources/comment.svg',
     './resources/comment-off.svg',
     './resources/calendar-date.svg',
@@ -140,22 +142,23 @@ async function networkFirstNavigation(request) {
         return response;
     } catch (error) {
         return (
-            await caches.match(request)
-            || await caches.match(resolveLocalUrl('./'))
-            || await caches.match(resolveLocalUrl('./index.html'))
+            await cache.match(request)
+            || await caches.match(request)
+            || await cache.match(resolveLocalUrl('./'))
+            || await cache.match(resolveLocalUrl('./index.html'))
         );
     }
 }
 
 async function cacheFirst(request, cacheName) {
-    const cached = await caches.match(request);
+    const cache = await caches.open(cacheName);
+    const cached = await cache.match(request) || await caches.match(request);
     if (cached) {
         return cached;
     }
 
     const response = await fetch(request);
     if (isCacheableResponse(response)) {
-        const cache = await caches.open(cacheName);
         await cache.put(request, response.clone());
     }
     return response;
@@ -204,9 +207,14 @@ self.addEventListener('install', (event) => {
 self.addEventListener('activate', (event) => {
     event.waitUntil((async () => {
         const cacheNames = await caches.keys();
+        const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+        const keepOlderAppAssets = windows.length > 1;
         await Promise.all(
             cacheNames
-                .filter((name) => name !== APP_CACHE_NAME && name !== RUNTIME_CACHE_NAME && name !== USER_ASSET_CACHE_NAME)
+                // Legacy unscoped caches can contain assets from both apps.
+                .filter((name) => name.startsWith(OWN_APP_CACHE_PREFIX) || name.startsWith(OWN_RUNTIME_CACHE_PREFIX))
+                .filter((name) => name !== APP_CACHE_NAME && name !== RUNTIME_CACHE_NAME)
+                .filter(() => !keepOlderAppAssets)
                 .map((name) => caches.delete(name)),
         );
         await self.clients.claim();

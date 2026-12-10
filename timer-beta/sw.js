@@ -1,7 +1,10 @@
-const APP_CACHE_NAME = 'ukratimer-app-v2026120905';
-const RUNTIME_CACHE_NAME = 'ukratimer-runtime-v2026120905';
+const APP_CACHE_NAME = 'ukratimer-beta-app-v2026120905';
+const RUNTIME_CACHE_NAME = 'ukratimer-beta-runtime-v2026120905';
+const OWN_APP_CACHE_PREFIX = 'ukratimer-beta-app-v';
+const OWN_RUNTIME_CACHE_PREFIX = 'ukratimer-beta-runtime-v';
 const USER_ASSET_CACHE_NAME = 'ukratimer-user-assets-v1';
-const LOCAL_BACKGROUND_UPLOAD_PATH_PREFIX = './cached-assets/theme-background-upload-';
+const LOCAL_BACKGROUND_UPLOAD_PATH_PREFIX = '/cached-assets/theme-background-upload-';
+const LEGACY_BACKGROUND_UPLOAD_PATH_PREFIX = './cached-assets/theme-background-upload-';
 
 const LOCAL_PRECACHE_PATHS = [
     './',
@@ -192,8 +195,10 @@ self.addEventListener('activate', (event) => {
         const keepOlderAppAssets = windows.length > 1;
         await Promise.all(
             cacheNames
-                .filter((name) => name !== APP_CACHE_NAME && name !== RUNTIME_CACHE_NAME && name !== USER_ASSET_CACHE_NAME)
-                .filter((name) => !(keepOlderAppAssets && /^ukratimer-(app|runtime)-v/.test(name)))
+                // Legacy unscoped caches can contain assets from both apps.
+                .filter((name) => name.startsWith(OWN_APP_CACHE_PREFIX) || name.startsWith(OWN_RUNTIME_CACHE_PREFIX))
+                .filter((name) => name !== APP_CACHE_NAME && name !== RUNTIME_CACHE_NAME)
+                .filter(() => !keepOlderAppAssets)
                 .map((name) => caches.delete(name)),
         );
         await self.clients.claim();
@@ -217,7 +222,8 @@ self.addEventListener('fetch', (event) => {
         return;
     }
 
-    if (request.url.startsWith(resolveLocalUrl(LOCAL_BACKGROUND_UPLOAD_PATH_PREFIX))) {
+    if (request.url.startsWith(resolveLocalUrl(LOCAL_BACKGROUND_UPLOAD_PATH_PREFIX))
+        || request.url.startsWith(resolveLocalUrl(LEGACY_BACKGROUND_UPLOAD_PATH_PREFIX))) {
         event.respondWith(serveCachedUpload(request));
         return;
     }

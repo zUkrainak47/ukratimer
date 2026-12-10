@@ -27,7 +27,7 @@ test('activation retains older assets for other tabs and offline navigation pref
     const appUrl = 'https://ukratimer.com/timer-beta/';
     const oldModuleUrl = `${appUrl}js/storage.js?v=old`;
     for (const windowCount of [2, 1]) {
-        const oldName = 'ukratimer-app-vold';
+        const oldName = 'ukratimer-beta-app-vold';
         const cachesByName = new Map([
             [oldName, new Map([[appUrl, 'old page'], [oldModuleUrl, 'old module']])],
             [currentName, new Map([[appUrl, 'current page']])],

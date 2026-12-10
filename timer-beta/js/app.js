@@ -15684,7 +15684,7 @@ function initSearchMenu() {
 
 // ──── Custom Theme Background Image ────
 const USER_ASSET_CACHE_NAME = 'ukratimer-user-assets-v1';
-const THEME_BACKGROUND_UPLOAD_PATH_PREFIX = './cached-assets/theme-background-upload-';
+const THEME_BACKGROUND_UPLOAD_PATH_PREFIX = '/cached-assets/theme-background-upload-';
 let hasCachedBackgroundUpload = false;
 let liveBackgroundUploadPreviewUrl = '';
 let liveBackgroundUploadPreviewThemeId = '';
@@ -15711,7 +15711,35 @@ const createDefaultThemeBackgroundSettings = () => ({
     overlayColor: DEFAULTS.backgroundImageOverlayColor,
 });
 
+// Upload settings are shared across regular and beta, so their image key must be shared too.
 const getThemeUploadCacheUrl = (themeId) => new URL(`${THEME_BACKGROUND_UPLOAD_PATH_PREFIX}${themeId}`, window.location.href).toString();
+const getLegacyThemeUploadCacheUrl = (themeId) => new URL(`/timer-beta${THEME_BACKGROUND_UPLOAD_PATH_PREFIX}${themeId}`, window.location.href).toString();
+
+const BACKGROUND_UPLOAD_REVISION_HEADER = 'X-UkraTimer-Background-Revision';
+
+const cacheSharedBackgroundUpload = async (cache, themeId, response) => {
+    const headers = new Headers(response.headers);
+    headers.set(BACKGROUND_UPLOAD_REVISION_HEADER, `${Date.now()}-${Math.random()}`);
+    const shared = new Response(response.body, { headers });
+    await cache.put(getThemeUploadCacheUrl(themeId), shared.clone());
+    // Cached beta code still reads this key until that page receives the update.
+    await cache.put(getLegacyThemeUploadCacheUrl(themeId), shared.clone());
+    return shared;
+};
+
+const getCachedBackgroundUpload = async (cache, themeId) => {
+    const shared = await cache.match(getThemeUploadCacheUrl(themeId));
+    const legacy = await cache.match(getLegacyThemeUploadCacheUrl(themeId));
+    const sharedRevision = shared?.headers.get(BACKGROUND_UPLOAD_REVISION_HEADER);
+    const legacyRevision = legacy?.headers.get(BACKGROUND_UPLOAD_REVISION_HEADER);
+    if (sharedRevision && sharedRevision === legacyRevision) return shared;
+
+    // Older pages write untagged responses. Preserve a new upload made by either
+    // older app, then synchronize both keys for the next navigation.
+    const response = legacy && sharedRevision && !legacyRevision ? legacy : shared || legacy;
+    if (!response) return undefined;
+    return cacheSharedBackgroundUpload(cache, themeId, response);
+};
 
 const getThemeBackgroundSettings = (themeId = settings.get('theme')) => {
     if (!isCustomThemeId(themeId)) return createDefaultThemeBackgroundSettings();
@@ -15746,8 +15774,16 @@ const refreshCachedBackgroundUploadState = async (themeId = settings.get('theme'
         return false;
     }
     const cache = await openUserAssetCache();
-    hasCachedBackgroundUpload = cache ? Boolean(await cache.match(getThemeUploadCacheUrl(themeId))) : false;
-    return hasCachedBackgroundUpload;
+    // Unavailable storage is not evidence that a saved upload was removed.
+    if (!cache) return null;
+    try {
+        const available = Boolean(await getCachedBackgroundUpload(cache, themeId));
+        if (settings.get('theme') === themeId) hasCachedBackgroundUpload = available;
+        return available;
+    } catch (error) {
+        console.warn('Could not read uploaded background:', error);
+        return null;
+    }
 };
 
 const cacheUploadedBackgroundImage = async (themeId, file) => {
@@ -15758,7 +15794,7 @@ const cacheUploadedBackgroundImage = async (themeId, file) => {
     if (file.type) {
         headers.set('Content-Type', file.type);
     }
-    await cache.put(getThemeUploadCacheUrl(themeId), new Response(file, { headers }));
+    await cacheSharedBackgroundUpload(cache, themeId, new Response(file, { headers }));
     hasCachedBackgroundUpload = true;
     return true;
 };
@@ -15781,6 +15817,7 @@ const clearCachedBackgroundUpload = async (themeId) => {
     }
 
     await cache.delete(getThemeUploadCacheUrl(themeId));
+    await cache.delete(getLegacyThemeUploadCacheUrl(themeId));
     hasCachedBackgroundUpload = false;
     return true;
 };
@@ -15789,7 +15826,7 @@ const restoreCachedBackgroundUploadPreview = async (themeId) => {
     const cache = await openUserAssetCache();
     if (!cache || !isCustomThemeId(themeId)) return false;
 
-    const response = await cache.match(getThemeUploadCacheUrl(themeId));
+    const response = await getCachedBackgroundUpload(cache, themeId);
     if (!response) return false;
 
     const blob = await response.blob();
@@ -15849,7 +15886,7 @@ const reconcileBackgroundImageState = async () => {
     if (!isCustomThemeId(currentTheme) || getBackgroundImageSource(currentTheme) !== 'upload') {
         applyBackgroundImage();
     }
-    await refreshCachedBackgroundUploadState(currentTheme);
+    const cachedUploadAvailable = await refreshCachedBackgroundUploadState(currentTheme);
     if (settings.get('theme') !== currentTheme) return;
 
     const backgroundSettings = getThemeBackgroundSettings(currentTheme);
@@ -15862,7 +15899,7 @@ const reconcileBackgroundImageState = async () => {
         return;
     }
 
-    if (backgroundSettings.source === 'upload' && !hasCachedBackgroundUpload) {
+    if (backgroundSettings.source === 'upload' && cachedUploadAvailable === false) {
         const nextCustomThemeBackgrounds = settings.get('customThemeBackgrounds');
         nextCustomThemeBackgrounds[currentTheme] = {
             ...backgroundSettings,
@@ -15872,7 +15909,7 @@ const reconcileBackgroundImageState = async () => {
         return;
     }
 
-    if (backgroundSettings.source === 'upload' && hasCachedBackgroundUpload) {
+    if (backgroundSettings.source === 'upload' && cachedUploadAvailable === true) {
         await restoreCachedBackgroundUploadPreview(currentTheme);
         if (settings.get('theme') !== currentTheme) return;
     }

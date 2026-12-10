@@ -1,24 +1,24 @@
-import { timer, State as TimerState } from './timer.js?v=2026080901';
-import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getOllCaseSelection, setOllCaseSelection, getPllCaseSelection, setPllCaseSelection, isCurrentScrambleManual, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines, needsCubingWarmup, runCubingWarmup } from './scramble.js?v=2026080901';
-import { PLL_CASES, PLL_CASE_IDS } from './pll-cases.js?v=2026080901';
-import { OLL_CASES, OLL_CASE_IDS } from './oll-cases.js?v=2026080901';
-import { sessionManager } from './session.js?v=2026080901';
-import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js?v=2026080901';
-import { buildRollingBestFlags, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js?v=2026080901';
-import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatTimerDisplayTime, getEffectiveTime, getSolvePhaseSplits, normalizePhaseCount, formatDate, formatReadableDate, formatDateTime, parseCustomStatsFilter, parseTimeInputToMs, truncateTimeDisplay } from './utils.js?v=2026080901';
-import { initModal, showSolveDetail, showAverageDetail, showTextDetail, closeModal, closeMoveSessionMenus, customConfirm, customConfirmChoice, customPrompt, getModalSelectionContext, setModalStatNavigator, setModalCloseHandler, setModalStatButtons, armModalGhostClickGuard } from './modal.js?v=2026080901';
-import { applyFtoScramble, applyMegaminxScramble, applyPyraminxScramble, applyScramble, applySquare1Scramble, applySkewbScramble, applyClockScramble, clearCubeDisplay, drawFtoHalfPreview, drawMegaminxFacePreview, drawSquare1, drawClock, initCubeDisplay, updateCubeDisplay, updateLastLayerTopView, updateFtoDisplay, updateMegaminxDisplay, updatePyraminxDisplay, updateSquare1Display, updateSkewbDisplay, updateClockDisplay } from './cube-display.js?v=2026080901';
-import { initGraph, updateGraph, updateGraphData, setLineVisibility, getLineVisibility, applyAction, graphEvents, getGraphLineDefinitions, setGraphViewMode } from './graph.js?v=2026080901';
-import { closeTimeDistributionModal, initTimeDistributionModal, isTimeDistributionModalOpen, refreshTimeDistributionData, refreshTimeDistributionTheme, showTimeDistributionModal } from './distribution.js?v=2026080901';
-import { closeDailyStreakModal, initDailyStreakModal, isDailyStreakModalOpen, refreshDailyStreakModal, showDailyStreakModal } from './daily-streak-modal.js?v=2026080901';
-import { exportAll, importAll, isCsTimerFormat, importCsTimer, exportCsTimer, importSessionCsv, isTwistyTimerOtherTimersCsvFormat, TWISTY_TIMER_OTHER_TIMERS_EXPORT_MESSAGE, IMPORT_MODE_MERGE, IMPORT_MODE_REWRITE, load, save } from './storage.js?v=2026080901';
-import { connectGoogleDrive, consumeAuthSession, exportBackupToGoogleDrive, getGoogleDriveBackupInfo, hasGoogleDriveSession, importBackupFromGoogleDrive, isGoogleDriveSyncConfigured, restoreGoogleDriveSession, signOutOfGoogleDrive } from './google-drive-sync.js?v=2026080901';
-import { dailyStreakStore, normalizeDailyStreakGoal } from './streaks.js?v=2026080901';
-import { bluetoothTimerInput, BluetoothTimerState } from './hardware-bluetooth-timer.js?v=2026080901';
-import { stackmatInput } from './hardware-stackmat.js?v=2026080901';
-import { isHardwareTimeEntryMode, isTypingTimeEntryMode, normalizeTimeEntryMode, TIME_ENTRY_MODE_BLUETOOTH, TIME_ENTRY_MODE_STACKMAT, TIME_ENTRY_MODE_TIMER } from './time-entry.js?v=2026080901';
-import { battleManager } from './battle.js?v=2026080901';
-import { CHANGELOG_ENTRIES, LATEST_CHANGELOG_ENTRY_ID } from './changelog.js?v=2026080901';
+import { timer, State as TimerState } from './timer.js?v=2026120906';
+import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getOllCaseSelection, setOllCaseSelection, getPllCaseSelection, setPllCaseSelection, isCurrentScrambleManual, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines, needsCubingWarmup, runCubingWarmup } from './scramble.js?v=2026120906';
+import { PLL_CASES, PLL_CASE_IDS } from './pll-cases.js?v=2026120906';
+import { OLL_CASES, OLL_CASE_IDS } from './oll-cases.js?v=2026120906';
+import { sessionManager } from './session.js?v=2026120906';
+import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js?v=2026120906';
+import { buildRollingBestFlags, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js?v=2026120906';
+import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatTimerDisplayTime, getEffectiveTime, getSolvePhaseSplits, normalizePhaseCount, formatDate, formatReadableDate, formatDateTime, parseCustomStatsFilter, parseTimeInputToMs, truncateTimeDisplay } from './utils.js?v=2026120906';
+import { initModal, showSolveDetail, showAverageDetail, showTextDetail, closeModal, closeMoveSessionMenus, customConfirm, customConfirmChoice, customPrompt, getModalSelectionContext, setModalStatNavigator, setModalCloseHandler, setModalStatButtons, armModalGhostClickGuard } from './modal.js?v=2026120906';
+import { applyFtoScramble, applyMegaminxScramble, applyPyraminxScramble, applyScramble, applySquare1Scramble, applySkewbScramble, applyClockScramble, clearCubeDisplay, drawFtoHalfPreview, drawMegaminxFacePreview, drawSquare1, drawClock, initCubeDisplay, updateCubeDisplay, updateLastLayerTopView, updateFtoDisplay, updateMegaminxDisplay, updatePyraminxDisplay, updateSquare1Display, updateSkewbDisplay, updateClockDisplay } from './cube-display.js?v=2026120906';
+import { initGraph, updateGraph, updateGraphData, setLineVisibility, getLineVisibility, applyAction, graphEvents, getGraphLineDefinitions, setGraphViewMode } from './graph.js?v=2026120906';
+import { closeTimeDistributionModal, initTimeDistributionModal, isTimeDistributionModalOpen, refreshTimeDistributionData, refreshTimeDistributionTheme, showTimeDistributionModal } from './distribution.js?v=2026120906';
+import { closeDailyStreakModal, initDailyStreakModal, isDailyStreakModalOpen, refreshDailyStreakModal, showDailyStreakModal } from './daily-streak-modal.js?v=2026120906';
+import { exportAll, importAll, isCsTimerFormat, importCsTimer, exportCsTimer, importSessionCsv, isTwistyTimerOtherTimersCsvFormat, TWISTY_TIMER_OTHER_TIMERS_EXPORT_MESSAGE, IMPORT_MODE_MERGE, IMPORT_MODE_REWRITE, load, save } from './storage.js?v=2026120906';
+import { connectGoogleDrive, consumeAuthSession, exportBackupToGoogleDrive, getGoogleDriveBackupInfo, hasGoogleDriveSession, importBackupFromGoogleDrive, isGoogleDriveSyncConfigured, restoreGoogleDriveSession, signOutOfGoogleDrive } from './google-drive-sync.js?v=2026120906';
+import { dailyStreakStore, normalizeDailyStreakGoal } from './streaks.js?v=2026120906';
+import { bluetoothTimerInput, BluetoothTimerState } from './hardware-bluetooth-timer.js?v=2026120906';
+import { stackmatInput } from './hardware-stackmat.js?v=2026120906';
+import { isHardwareTimeEntryMode, isTypingTimeEntryMode, normalizeTimeEntryMode, TIME_ENTRY_MODE_BLUETOOTH, TIME_ENTRY_MODE_STACKMAT, TIME_ENTRY_MODE_TIMER } from './time-entry.js?v=2026120906';
+import { battleManager } from './battle.js?v=2026120906';
+import { CHANGELOG_ENTRIES, LATEST_CHANGELOG_ENTRY_ID } from './changelog.js?v=2026120906';
 
 let currentScramble = '';
 let scrambleUiRequestId = 0;
@@ -296,7 +296,7 @@ async function registerServiceWorker() {
     if (window.location?.protocol === 'file:') return;
 
     try {
-        const serviceWorkerUrl = new URL('../sw.js?v=2026080901', import.meta.url);
+        const serviceWorkerUrl = new URL('../sw.js?v=2026120906', import.meta.url);
         await navigator.serviceWorker.register(serviceWorkerUrl);
     } catch (error) {
         console.warn('Service worker registration failed:', error);
@@ -15204,7 +15204,7 @@ function initSettingsPanel() {
     const THEME_EDIT_COMMIT_DELAY_MS = 220;
     const THEME_LIVE_EDIT_DEBOUNCE_MS = 42;
     const USER_ASSET_CACHE_NAME = 'ukratimer-user-assets-v1';
-    const THEME_BACKGROUND_UPLOAD_PATH_PREFIX = './cached-assets/theme-background-upload-';
+    const THEME_BACKGROUND_UPLOAD_PATH_PREFIX = '/cached-assets/theme-background-upload-';
     let themeUndoThemeId = null;
     let themeUndoStack = [];
     let themeRedoStack = [];
@@ -15667,7 +15667,35 @@ function initSettingsPanel() {
         overlayColor: DEFAULTS.backgroundImageOverlayColor,
     });
 
+    // Upload settings are shared across regular and beta, so their image key must be shared too.
     const getThemeUploadCacheUrl = (themeId) => new URL(`${THEME_BACKGROUND_UPLOAD_PATH_PREFIX}${themeId}`, window.location.href).toString();
+    const getLegacyThemeUploadCacheUrl = (themeId) => new URL(`/timer-beta${THEME_BACKGROUND_UPLOAD_PATH_PREFIX}${themeId}`, window.location.href).toString();
+
+    const BACKGROUND_UPLOAD_REVISION_HEADER = 'X-UkraTimer-Background-Revision';
+
+    const cacheSharedBackgroundUpload = async (cache, themeId, response) => {
+        const headers = new Headers(response.headers);
+        headers.set(BACKGROUND_UPLOAD_REVISION_HEADER, `${Date.now()}-${Math.random()}`);
+        const shared = new Response(response.body, { headers });
+        await cache.put(getThemeUploadCacheUrl(themeId), shared.clone());
+        // Cached beta code still reads this key until that page receives the update.
+        await cache.put(getLegacyThemeUploadCacheUrl(themeId), shared.clone());
+        return shared;
+    };
+
+    const getCachedBackgroundUpload = async (cache, themeId) => {
+        const shared = await cache.match(getThemeUploadCacheUrl(themeId));
+        const legacy = await cache.match(getLegacyThemeUploadCacheUrl(themeId));
+        const sharedRevision = shared?.headers.get(BACKGROUND_UPLOAD_REVISION_HEADER);
+        const legacyRevision = legacy?.headers.get(BACKGROUND_UPLOAD_REVISION_HEADER);
+        if (sharedRevision && sharedRevision === legacyRevision) return shared;
+
+        // Older pages write untagged responses. Preserve a new upload made by either
+        // older app, then synchronize both keys for the next navigation.
+        const response = legacy && sharedRevision && !legacyRevision ? legacy : shared || legacy;
+        if (!response) return undefined;
+        return cacheSharedBackgroundUpload(cache, themeId, response);
+    };
 
     const getThemeBackgroundSettings = (themeId = settings.get('theme')) => {
         if (!isCustomThemeId(themeId)) return createDefaultThemeBackgroundSettings();
@@ -15702,8 +15730,16 @@ function initSettingsPanel() {
             return false;
         }
         const cache = await openUserAssetCache();
-        hasCachedBackgroundUpload = cache ? Boolean(await cache.match(getThemeUploadCacheUrl(themeId))) : false;
-        return hasCachedBackgroundUpload;
+        // Unavailable storage is not evidence that a saved upload was removed.
+        if (!cache) return null;
+        try {
+            const available = Boolean(await getCachedBackgroundUpload(cache, themeId));
+            if (settings.get('theme') === themeId) hasCachedBackgroundUpload = available;
+            return available;
+        } catch (error) {
+            console.warn('Could not read uploaded background:', error);
+            return null;
+        }
     };
 
     const cacheUploadedBackgroundImage = async (themeId, file) => {
@@ -15714,7 +15750,7 @@ function initSettingsPanel() {
         if (file.type) {
             headers.set('Content-Type', file.type);
         }
-        await cache.put(getThemeUploadCacheUrl(themeId), new Response(file, { headers }));
+        await cacheSharedBackgroundUpload(cache, themeId, new Response(file, { headers }));
         hasCachedBackgroundUpload = true;
         return true;
     };
@@ -15737,6 +15773,7 @@ function initSettingsPanel() {
         }
 
         await cache.delete(getThemeUploadCacheUrl(themeId));
+        await cache.delete(getLegacyThemeUploadCacheUrl(themeId));
         hasCachedBackgroundUpload = false;
         return true;
     };
@@ -15745,7 +15782,7 @@ function initSettingsPanel() {
         const cache = await openUserAssetCache();
         if (!cache || !isCustomThemeId(themeId)) return false;
 
-        const response = await cache.match(getThemeUploadCacheUrl(themeId));
+        const response = await getCachedBackgroundUpload(cache, themeId);
         if (!response) return false;
 
         const blob = await response.blob();
@@ -15870,7 +15907,8 @@ function initSettingsPanel() {
 
     const reconcileBackgroundImageState = async () => {
         const currentTheme = settings.get('theme');
-        await refreshCachedBackgroundUploadState(currentTheme);
+        const cachedUploadAvailable = await refreshCachedBackgroundUploadState(currentTheme);
+        if (settings.get('theme') !== currentTheme) return;
 
         const backgroundSettings = getThemeBackgroundSettings(currentTheme);
         if (backgroundSettings.source !== 'upload' || liveBackgroundUploadPreviewThemeId !== currentTheme) {
@@ -15882,7 +15920,7 @@ function initSettingsPanel() {
             return;
         }
 
-        if (backgroundSettings.source === 'upload' && !hasCachedBackgroundUpload) {
+        if (backgroundSettings.source === 'upload' && cachedUploadAvailable === false) {
             const nextCustomThemeBackgrounds = settings.get('customThemeBackgrounds');
             nextCustomThemeBackgrounds[currentTheme] = {
                 ...backgroundSettings,
@@ -15892,8 +15930,9 @@ function initSettingsPanel() {
             return;
         }
 
-        if (backgroundSettings.source === 'upload' && hasCachedBackgroundUpload) {
+        if (backgroundSettings.source === 'upload' && cachedUploadAvailable === true) {
             await restoreCachedBackgroundUploadPreview(currentTheme);
+            if (settings.get('theme') !== currentTheme) return;
         }
 
         if (backgroundSettings.source === 'link' && !backgroundSettings.url) {
