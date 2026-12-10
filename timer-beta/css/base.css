@@ -678,7 +678,7 @@ body.instant-mobile-timer-layout #timer-display-wrapper {
     transition: none !important;
 }
 
-/* Shared action button base (needed before async modal.css loads) */
+/* Shared action button base for the main UI and dialogs */
 .btn-action {
     display: inline-flex;
     align-items: center;
@@ -836,8 +836,9 @@ body.instant-mobile-timer-layout #timer-display-wrapper {
     cursor: pointer;
 }
 
-body.solving .sw-update-toast {
+.sw-update-toast.timer-active {
     opacity: 0;
+    visibility: hidden;
     pointer-events: none;
 }
 

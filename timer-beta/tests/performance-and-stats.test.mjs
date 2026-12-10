@@ -915,12 +915,21 @@ test('index.html, manifest.webmanifest, and sw.js keep canonical worker URL, unv
     const styleStart = html.indexOf('.modal-overlay:not(.active)');
     const styleEnd = html.indexOf('</style>', styleStart);
     assert.ok(html.slice(styleStart, styleEnd).includes('visibility: hidden'), 'inline overlay guard should set visibility: hidden');
+    // Dialogs are available as soon as the app initializes, including before window.load.
+    const activeHtml = html.replace(/<noscript>[\s\S]*?<\/noscript>/g, '');
+    for (const sheet of ['modal', 'settings']) {
+        const links = [...activeHtml.matchAll(/<link\b[^>]*>/g)]
+            .map(([tag]) => tag)
+            .filter((tag) => tag.includes(`css/${sheet}.css?`));
+        assert.ok(links.some((tag) => /\brel="stylesheet"/.test(tag) && !/\bmedia=|\bonload=/.test(tag)),
+            `${sheet} styles must be ready before dialog interactions are enabled`);
+    }
     const modalCss = fs.readFileSync(path.resolve(__dirname, '../css/modal.css'), 'utf8');
     const settingsCss = fs.readFileSync(path.resolve(__dirname, '../css/settings.css'), 'utf8');
     const baseCss = fs.readFileSync(path.resolve(__dirname, '../css/base.css'), 'utf8');
     assert.ok(/\.modal-overlay\s*\{[^}]*visibility\s+0s\s+linear\s+200ms/s.test(modalCss), 'modal.css must delay visibility transition on close');
     assert.ok(/\.settings-overlay\s*\{[^}]*visibility\s+0s\s+linear\s+200ms/s.test(settingsCss), 'settings.css must delay visibility transition on close');
-    assert.ok(/^\.btn-action\s*\{/m.test(baseCss), 'base.css must define .btn-action base styles before async modal.css loads');
+    assert.ok(/^\.btn-action\s*\{/m.test(baseCss), 'base.css must define shared .btn-action base styles');
 
     // SW precache should retain Roboto Mono Latin and Cyrillic/Latin-ext font subsets for offline PWA fidelity
     assert.ok(sw.includes('./resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhLq3-cXbKD.woff2'), 'sw.js should precache Roboto Mono Latin');

@@ -224,17 +224,6 @@ function refreshTimeDistributionTheme() {
     _distributionModule?.refreshTimeDistributionTheme();
 }
 
-function showTimeDistributionModal(solves, options) {
-    void ensureDistributionModule()
-        .then((mod) => {
-            if (document.body.classList.contains('solving')) return;
-            mod.showTimeDistributionModal(solves, options);
-        })
-        .catch((error) => {
-            console.warn('Unable to load time distribution modal:', error);
-        });
-}
-
 async function ensureDailyStreakModalModule() {
     if (!_dailyStreakModalModule) {
         if (!_dailyStreakModalPromise) {
@@ -638,6 +627,15 @@ function initMissingSessionNotice() {
 let _swUpdateToastWorker = null;
 let _swUpdateReloadPending = false;
 
+function syncServiceWorkerUpdateToastState() {
+    const toast = document.getElementById('sw-update-toast');
+    if (!toast) return;
+    const timerActive = !canOpenSettingsPanel();
+    toast.classList.toggle('timer-active', timerActive);
+    const reloadBtn = toast.querySelector('.sw-update-toast-reload');
+    if (reloadBtn) reloadBtn.disabled = _swUpdateReloadPending || timerActive;
+}
+
 function syncServiceWorkerUpdateToastPlacement() {
     const toast = document.getElementById('sw-update-toast');
     if (!toast) return;
@@ -679,7 +677,7 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
     reloadBtn.className = 'sw-update-toast-reload';
     reloadBtn.textContent = 'Reload';
     reloadBtn.addEventListener('click', async () => {
-        if (reloadBtn.disabled) return;
+        if (reloadBtn.disabled || !canOpenSettingsPanel()) return;
         _swUpdateReloadPending = true;
         reloadBtn.disabled = true;
         reloadBtn.textContent = 'Saving...';
@@ -690,6 +688,7 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
 
         try {
             await waitForPendingSaves();
+            if (!canOpenSettingsPanel()) throw new Error('The timer is active. Try reloading after the solve.');
             reloadBtn.textContent = 'Reloading...';
 
             const waitingWorker = registration?.waiting;
@@ -717,13 +716,16 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
 
             // Changes can also be queued while the new worker is activating.
             await waitForPendingSaves();
+            if (!canOpenSettingsPanel()) throw new Error('The timer is active. Try reloading after the solve.');
             window.location.reload();
         } catch (error) {
             _swUpdateReloadPending = false;
             console.warn('Unable to finish saving before update reload:', error);
-            label.textContent = 'Reload failed. Check unsaved changes and retry.';
+            label.textContent = canOpenSettingsPanel()
+                ? 'Reload failed. Check unsaved changes and retry.'
+                : 'Finish or cancel the current solve before reloading.';
             reloadBtn.textContent = 'Reload';
-            reloadBtn.disabled = false;
+            syncServiceWorkerUpdateToastState();
         }
     });
 
@@ -742,6 +744,7 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
 
     toast.append(label, reloadBtn, dismissBtn);
     document.body.appendChild(toast);
+    syncServiceWorkerUpdateToastState();
     syncServiceWorkerUpdateToastPlacement();
     scheduleViewportLayoutSync();
     window.requestAnimationFrame(() => toast.classList.add('visible'));
@@ -10998,6 +11001,7 @@ function onInspectionAlert(seconds) {
 function onTimerStateChange(state) {
     syncInspectionSpeechUnlockPromptVisibility();
     syncInspectionCancelControl(state);
+    syncServiceWorkerUpdateToastState();
     void battleManager.handleTimerStateChange(state);
 
     const infoEl = document.getElementById('timer-info');
@@ -11257,10 +11261,17 @@ function getDistributionOptionsForContext(sourceContext) {
     };
 }
 
-function showScopedTimeDistribution() {
-    const scopedSolves = getSearchScopedSolves();
-    const { sourceContext } = getGraphDistributionSourceData(scopedSolves);
-    showTimeDistributionModal(scopedSolves, getDistributionOptionsForContext(sourceContext));
+async function showScopedTimeDistribution() {
+    try {
+        const mod = await ensureDistributionModule();
+        if (!canOpenSettingsPanel()) return;
+        // Session, search, and phase source may have changed during the first import.
+        const scopedSolves = getSearchScopedSolves();
+        const { sourceContext } = getGraphDistributionSourceData(scopedSolves);
+        mod.showTimeDistributionModal(scopedSolves, getDistributionOptionsForContext(sourceContext));
+    } catch (error) {
+        console.warn('Unable to load time distribution modal:', error);
+    }
 }
 
 function reconcileSelectedSolveState(solves = sessionManager.getFilteredSolves()) {

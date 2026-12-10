@@ -84,7 +84,7 @@
   <!-- Critical entry module preload -->
   <link rel="modulepreload" href="js/app.js?v=2026120905">
 
-  <!-- Prevent flash of hidden overlays while non-critical modal/settings CSS loads asynchronously -->
+  <!-- Keep inactive overlays hidden during initial rendering -->
   <style>
     .modal-overlay:not(.active),
     .settings-overlay:not(.active) {
@@ -105,13 +105,9 @@
   <link rel="stylesheet" href="css/stats.css?v=2026120905">
   <link rel="stylesheet" href="css/cube.css?v=2026120905">
   <link rel="stylesheet" href="css/graph.css?v=2026120905">
-  <link rel="preload" href="css/modal.css?v=2026120905" as="style" onload="this.onload=null;this.rel='stylesheet'">
+  <link rel="stylesheet" href="css/modal.css?v=2026120905">
   <link rel="stylesheet" href="css/battle.css?v=2026120905">
-  <link rel="preload" href="css/settings.css?v=2026120905" as="style" onload="this.onload=null;this.rel='stylesheet'">
-  <noscript>
-    <link rel="stylesheet" href="css/modal.css?v=2026120905">
-    <link rel="stylesheet" href="css/settings.css?v=2026120905">
-  </noscript>
+  <link rel="stylesheet" href="css/settings.css?v=2026120905">
 </head>
 
 <body>

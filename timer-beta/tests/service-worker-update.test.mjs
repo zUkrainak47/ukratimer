@@ -8,6 +8,10 @@ const updateToastSource = appSource.slice(
     appSource.indexOf('let _swUpdateToastWorker = null;'),
     appSource.indexOf('async function registerServiceWorker()'),
 );
+const timerIdleSource = appSource.slice(
+    appSource.indexOf('function canOpenSettingsPanel()'),
+    appSource.indexOf('function toggleDeltaDisplayShortcut()'),
+);
 const registerSwSource = appSource.slice(
     appSource.indexOf('const APP_BUILD_ID ='),
     appSource.indexOf('// ──── Solves table virtualization state ────'),
@@ -77,6 +81,7 @@ function createUpdateToast({
     waitForSettings = () => Promise.resolve(),
     hasWaitingWorker = true,
     activationError = null,
+    initialTimerState = 'idle',
 } = {}) {
     const toasts = [];
     const messages = [];
@@ -84,6 +89,7 @@ function createUpdateToast({
     const controllerListeners = new Set();
     let timeoutId = 0;
     let reloadCount = 0;
+    let timerState = initialTimerState;
 
     const serviceWorker = {
         addEventListener: (_type, listener) => controllerListeners.add(listener),
@@ -99,8 +105,10 @@ function createUpdateToast({
     const context = vm.createContext({
         console: { warn() {} },
         scheduleViewportLayoutSync() {},
+        mobileViewportQuery: { matches: false },
         sessionManager: { waitForPendingSolvePersistence: waitForSolves },
         settings: { waitForPendingSessionSettingsPersistence: waitForSettings },
+        timer: { getState: () => timerState },
         navigator: { serviceWorker },
         window: {
             location: { reload: () => { reloadCount += 1; } },
@@ -112,29 +120,47 @@ function createUpdateToast({
             clearTimeout: (id) => timeouts.delete(id),
         },
         document: {
-            getElementById: () => null,
-            body: { appendChild: (element) => toasts.push(element) },
+            getElementById: (id) => toasts.find((toast) => toast.id === id && !toast.removed) || null,
+            body: {
+                appendChild(element) {
+                    if (!toasts.includes(element)) toasts.push(element);
+                    element.parentElement = this;
+                },
+            },
             createElement: () => ({
                 children: [],
                 listeners: new Map(),
                 dataset: {},
-                classList: { add() {}, remove() {} },
+                classList: {
+                    values: new Set(),
+                    add(name) { this.values.add(name); },
+                    remove(name) { this.values.delete(name); },
+                    toggle(name, enabled) { enabled ? this.values.add(name) : this.values.delete(name); },
+                    contains(name) { return this.values.has(name); },
+                },
+                querySelector(selector) { return this.children.find((child) => `.${child.className}` === selector) || null; },
+                remove() { this.removed = true; },
                 setAttribute() {},
                 append(...children) { this.children.push(...children); },
                 addEventListener(type, listener) { this.listeners.set(type, listener); },
             }),
         },
     });
-    vm.runInContext(updateToastSource, context);
+    vm.runInContext(timerIdleSource + updateToastSource, context);
     context.showServiceWorkerUpdateToast(registration);
     const [, button] = toasts[0].children;
 
     return {
         button,
+        toast: toasts[0],
         messages,
         timeouts,
         controllerListeners,
         click: () => button.listeners.get('click')(),
+        setTimerState(state) {
+            timerState = state;
+            context.syncServiceWorkerUpdateToastState();
+        },
         controllerChange() {
             // The app also shows update notices on controllerchange; retain the busy toast.
             context.showServiceWorkerUpdateToast(registration, {});
@@ -144,6 +170,60 @@ function createUpdateToast({
         get reloadCount() { return reloadCount; },
     };
 }
+
+test('active timer states hide update notices and block reload even without focus mode', async () => {
+    for (const state of ['holding', 'ready', 'inspection-primed', 'inspecting', 'inspection-holding', 'inspection-ready', 'running']) {
+        const toast = createUpdateToast({ initialTimerState: state });
+        assert.equal(toast.toast.classList.contains('timer-active'), true, state);
+        assert.equal(toast.button.disabled, true, state);
+        // Verify the handler also guards timer state if a click was already queued.
+        toast.button.disabled = false;
+        await toast.click();
+        assert.equal(toast.messages.length, 0, `${state} must not activate the waiting worker`);
+        assert.equal(toast.reloadCount, 0, `${state} must not reload`);
+
+        toast.setTimerState('stopped');
+        assert.equal(toast.toast.classList.contains('timer-active'), false);
+        assert.equal(toast.button.disabled, false);
+        const reload = toast.click();
+        await settle();
+        toast.controllerChange();
+        await reload;
+        assert.equal(toast.reloadCount, 1, 'reload should be available after the solve');
+    }
+});
+
+test('update notices follow timer transitions independently of body focus classes', () => {
+    const toast = createUpdateToast();
+    assert.equal(toast.button.disabled, false);
+    toast.setTimerState('running');
+    assert.equal(toast.button.disabled, true);
+    assert.equal(toast.toast.classList.contains('timer-active'), true);
+    toast.setTimerState('idle');
+    assert.equal(toast.button.disabled, false);
+    assert.equal(toast.toast.classList.contains('timer-active'), false);
+});
+
+test('a timer becoming active during save or activation waits cancels reload', async () => {
+    for (const phase of ['saving', 'activating']) {
+        const saves = deferred();
+        const toast = createUpdateToast({ waitForSolves: () => saves.promise });
+        const reload = toast.click();
+        if (phase === 'activating') {
+            saves.resolve();
+            await settle();
+            assert.equal(toast.messages.length, 1);
+        }
+        toast.setTimerState('running');
+        saves.resolve();
+        if (phase === 'activating') toast.controllerChange();
+        await reload;
+        assert.equal(toast.reloadCount, 0, phase);
+        assert.equal(toast.button.disabled, true);
+        toast.setTimerState('stopped');
+        assert.equal(toast.button.disabled, false, 'a canceled reload should allow retrying');
+    }
+});
 
 test('update activation waits for both save queues and reloads once on controllerchange', async () => {
     const solves = deferred();
