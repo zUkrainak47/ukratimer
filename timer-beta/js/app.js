@@ -261,7 +261,7 @@ function refreshDailyStreakModal() {
 function showDailyStreakModal(options = undefined) {
     void ensureDailyStreakModalModule()
         .then((mod) => {
-            if (document.body.classList.contains('solving')) return;
+            if (!canOpenSettingsPanel()) return;
             mod.showDailyStreakModal(options);
         })
         .catch((error) => {
@@ -6921,7 +6921,7 @@ async function openTrainerCasesModal(trainerId, returnFocusEl = null, {
     if (!trainerCasesOverlayEl || !CASE_TRAINER_CONFIGS[trainerId]) return;
     const requestId = ++trainerCasesOpenRequestId;
     await ensureTrainerCasesLoaded(trainerId);
-    if (requestId !== trainerCasesOpenRequestId || document.body.classList.contains('solving')) return;
+    if (requestId !== trainerCasesOpenRequestId || !canOpenSettingsPanel()) return;
     if (!isTrainerCasesModalOpen()) {
         if (!preserveHistoryState || !adoptHistoryInterceptionState()) pushHistoryState();
     }
@@ -10579,10 +10579,12 @@ async function connectHardwareInput(mode, { selectionTaskId = currentHardwareSel
     try {
         if (mode === TIME_ENTRY_MODE_STACKMAT) {
             const stackmat = await ensureStackmatInput();
+            if (selectionTaskId !== currentHardwareSelectionTask || getSelectedTimeEntryMode() !== mode) return false;
             const selectedDeviceId = String(settings.get('stackmatInputDeviceId') || '').trim();
             await stackmat.connect(selectedDeviceId ? { deviceId: selectedDeviceId } : {});
         } else {
             const btTimer = await ensureBluetoothTimerInput();
+            if (selectionTaskId !== currentHardwareSelectionTask || getSelectedTimeEntryMode() !== mode) return false;
             await btTimer.connect();
             resetBluetoothSession();
         }
