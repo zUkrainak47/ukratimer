@@ -3,19 +3,46 @@ import assert from 'node:assert/strict';
 
 import {
     buildCsTimerTrainerCaseMetadata,
+    buildCsTimerSolveScrambleTypes,
     buildCsTimerTrainerSelections,
     normalizeCsTimerTrainerSelections,
     normalizeTrainerCaseMetadata,
     resolveCsTimerTrainerCaseMetadata,
+    resolveCsTimerSolveScrambleTypes,
 } from '../js/cstimer-trainer-metadata.mjs';
 
-function solve({ timestamp = 1_700_000_000_123, time = 1234, scramble = 'R U', trainerCase = null } = {}) {
-    return { timestamp, time, scramble, ...(trainerCase ? { trainerCase } : {}) };
+function solve({ timestamp = 1_700_000_000_123, time = 1234, scramble = 'R U', trainerCase = null, scrambleType = null } = {}) {
+    return { timestamp, time, scramble, ...(trainerCase ? { trainerCase } : {}), ...(scrambleType ? { scrambleType } : {}) };
 }
 
 function csSolve(value) {
     return [[0, value.time], value.scramble, '', Math.floor(value.timestamp / 1000)];
 }
+
+test('solve puzzle metadata follows unique solves through csTimer reordering, insertion, and deletion', () => {
+    const first = solve({ scrambleType: '222' });
+    const second = solve({ timestamp: first.timestamp + 1000, scrambleType: '444' });
+    const inserted = solve({ timestamp: first.timestamp - 1000 });
+    const metadata = buildCsTimerSolveScrambleTypes([first, second, inserted]);
+    assert.deepEqual(Object.keys(metadata), ['0', '1']);
+    assert.equal(buildCsTimerSolveScrambleTypes([inserted, { ...first, scrambleType: 'unknown' }]), null);
+    assert.deepEqual([...resolveCsTimerSolveScrambleTypes(metadata, [csSolve(second), csSolve(inserted), csSolve(first)])], [[2, '222'], [0, '444']]);
+    assert.deepEqual([...resolveCsTimerSolveScrambleTypes(metadata, [csSolve(second)])], [[0, '444']]);
+});
+
+test('solve puzzle metadata rejects stale identities, duplicates, and unsupported types', () => {
+    const original = solve({ scrambleType: '222' });
+    const metadata = buildCsTimerSolveScrambleTypes([original]);
+    for (const change of [{ scramble: 'F2' }, { time: 999 }, { timestamp: original.timestamp + 1000 }]) {
+        assert.equal(resolveCsTimerSolveScrambleTypes(metadata, [csSolve({ ...original, ...change })]).size, 0);
+    }
+    assert.equal(resolveCsTimerSolveScrambleTypes(metadata, [csSolve(original), csSolve(original)]).size, 0);
+    assert.equal(resolveCsTimerSolveScrambleTypes(buildCsTimerSolveScrambleTypes([original, original]), [csSolve(original)]).size, 0);
+    const fingerprint = metadata['0'][0];
+    for (const record of [null, {}, ['', '222'], [fingerprint, 'bogus'], [fingerprint, 222], [fingerprint]]) {
+        assert.equal(resolveCsTimerSolveScrambleTypes({ 0: record }, [csSolve(original)]).size, 0);
+    }
+});
 
 test('normalizes supported trainer metadata', () => {
     assert.deepEqual(normalizeTrainerCaseMetadata({ trainerId: ' OLL ', caseId: ' 21 ' }), {

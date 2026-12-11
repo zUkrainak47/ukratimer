@@ -22,7 +22,7 @@
   <!-- <meta name="battle-server-url" content="http://localhost:8081/battle"> -->
   <title>UkraTimer</title>
 
-  <link rel="manifest" href="manifest.webmanifest?v=2026120905">
+  <link rel="manifest" href="manifest.webmanifest?v=2026121001">
   <link rel="apple-touch-icon" href="resources/pwa-icon-180.png">
 
   <!-- Fonts (only critical above-the-fold Latin subsets; unversioned to match fonts.css and SW cache) -->
@@ -31,7 +31,7 @@
   <link rel="preload"
     href="resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2"
     as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="css/fonts.css?v=2026120905">
+  <link rel="stylesheet" href="css/fonts.css?v=2026121001">
 
   <!-- Favicon -->
   <link rel="icon" href="resources/pwa-icon.svg" type="image/svg+xml">
@@ -64,7 +64,7 @@
       } catch (_e) {}
       if (!hasCached && workerTypes.has(type)) {
         try {
-          const worker = new Worker('js/scramblers/scramble-worker.js?v=2026120905');
+          const worker = new Worker('js/scramblers/scramble-worker.js?v=2026121001');
           const clearFailedBootWorker = () => {
             try { worker.terminate(); } catch (_e) {}
             if (window.__ukraScrambleWorker === worker) {
@@ -82,7 +82,7 @@
   </script>
 
   <!-- Critical entry module preload -->
-  <link rel="modulepreload" href="js/app.js?v=2026120905">
+  <link rel="modulepreload" href="js/app.js?v=2026121001">
 
   <!-- Keep inactive overlays hidden during initial rendering -->
   <style>
@@ -97,17 +97,17 @@
   </style>
 
   <!-- Styles -->
-  <link rel="stylesheet" href="css/variables.css?v=2026120905">
-  <link rel="stylesheet" href="css/base.css?v=2026120905">
-  <link rel="stylesheet" href="css/layout.css?v=2026120905">
-  <link rel="stylesheet" href="css/scramble.css?v=2026120905">
-  <link rel="stylesheet" href="css/timer.css?v=2026120905">
-  <link rel="stylesheet" href="css/stats.css?v=2026120905">
-  <link rel="stylesheet" href="css/cube.css?v=2026120905">
-  <link rel="stylesheet" href="css/graph.css?v=2026120905">
-  <link rel="stylesheet" href="css/modal.css?v=2026120905">
-  <link rel="stylesheet" href="css/battle.css?v=2026120905">
-  <link rel="stylesheet" href="css/settings.css?v=2026120905">
+  <link rel="stylesheet" href="css/variables.css?v=2026121001">
+  <link rel="stylesheet" href="css/base.css?v=2026121001">
+  <link rel="stylesheet" href="css/layout.css?v=2026121001">
+  <link rel="stylesheet" href="css/scramble.css?v=2026121001">
+  <link rel="stylesheet" href="css/timer.css?v=2026121001">
+  <link rel="stylesheet" href="css/stats.css?v=2026121001">
+  <link rel="stylesheet" href="css/cube.css?v=2026121001">
+  <link rel="stylesheet" href="css/graph.css?v=2026121001">
+  <link rel="stylesheet" href="css/modal.css?v=2026121001">
+  <link rel="stylesheet" href="css/battle.css?v=2026121001">
+  <link rel="stylesheet" href="css/settings.css?v=2026121001">
 </head>
 
 <body>
@@ -726,17 +726,23 @@
           <button id="modal-copy-detail" class="btn-action btn-action-primary" type="button">Copy Detail</button>
           <button id="modal-share-detail" class="btn-action btn-action-primary" type="button">Share Detail</button>
           <button id="modal-copy-scramble" class="btn-action" type="button" hidden>Copy Scramble</button>
+          <button class="btn-action" data-retry-layer="modal" type="button" hidden>Retry</button>
         </div>
         <div id="modal-mobile-text-actions" class="modal-mobile-text-actions" hidden>
           <button id="modal-copy-summary" class="btn-action btn-action-primary" type="button">Copy Summary</button>
           <button id="modal-copy-summary-time-list" class="btn-action btn-action-primary" type="button">Copy Summary &amp; Time List</button>
         </div>
-        <div id="modal-stat-nav" class="modal-stat-nav" style="display:none;">
-          <button class="btn-action" data-stat-type="time" data-min-index="0" title="Single">1</button>
-          <button class="btn-action" data-stat-type="mo3" data-min-index="2" title="Mean of 3">3</button>
-          <button class="btn-action" data-stat-type="ao5" data-min-index="4" title="Average of 5">5</button>
-          <button class="btn-action" data-stat-type="ao12" data-min-index="11" title="Average of 12">12</button>
-          <button class="btn-action" data-stat-type="ao100" data-min-index="99" title="Average of 100">100</button>
+        <div class="modal-detail-footer">
+          <div id="modal-stat-nav" class="modal-stat-nav" style="display:none;">
+            <button class="btn-action" data-stat-type="time" data-min-index="0" title="Single">1</button>
+            <button class="btn-action" data-stat-type="mo3" data-min-index="2" title="Mean of 3">3</button>
+            <button class="btn-action" data-stat-type="ao5" data-min-index="4" title="Average of 5">5</button>
+            <button class="btn-action" data-stat-type="ao12" data-min-index="11" title="Average of 12">12</button>
+            <button class="btn-action" data-stat-type="ao100" data-min-index="99" title="Average of 100">100</button>
+          </div>
+          <div class="modal-retry-desktop">
+            <button class="btn-action" data-retry-layer="modal" type="button" hidden>Retry</button>
+          </div>
         </div>
         <div id="modal-mobile-list-panel" class="modal-mobile-list-panel" hidden>
           <div id="modal-mobile-list" class="modal-mobile-list"></div>
@@ -796,6 +802,12 @@
             <button id="modal-secondary-share-detail" class="btn-action btn-action-primary" type="button">Share
               Detail</button>
             <button id="modal-secondary-copy-scramble" class="btn-action" type="button" hidden>Copy Scramble</button>
+            <button class="btn-action" data-retry-layer="modal-secondary" type="button" hidden>Retry</button>
+          </div>
+          <div class="modal-detail-footer">
+            <div class="modal-retry-desktop">
+              <button class="btn-action" data-retry-layer="modal-secondary" type="button" hidden>Retry</button>
+            </div>
           </div>
         </div>
       </div>
@@ -2044,7 +2056,7 @@
   </script>
 
   <!-- App Script -->
-  <script type="module" src="js/app.js?v=2026120905" fetchpriority="high"></script>
+  <script type="module" src="js/app.js?v=2026121001" fetchpriority="high"></script>
 </body>
 
 </html>

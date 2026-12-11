@@ -1,3 +1,5 @@
+import { normalizeSolveScrambleType } from './scramble-type.mjs?v=2026121001';
+
 const TRAINER_ID_TO_CODE = Object.freeze({ oll: 0, pll: 1 });
 const TRAINER_CODE_TO_ID = Object.freeze(['oll', 'pll']);
 const TRAINER_SELECTION_KEYS = Object.freeze(['ollCaseSelection', 'pllCaseSelection']);
@@ -102,28 +104,28 @@ function parseTrainerCaseRecord(value, solveIndex) {
         const fingerprint = typeof value[0] === 'string' ? value[0] : '';
         const trainerId = TRAINER_CODE_TO_ID[value[1]];
         const trainerCase = normalizeTrainerCaseMetadata({ trainerId, caseId: value[2] });
-        return fingerprint && trainerCase ? { fingerprint, trainerCase } : null;
+        return fingerprint && trainerCase ? { fingerprint, value: trainerCase } : null;
     }
 
     // Read the short-lived index-only v2 shape defensively. It cannot be
     // relocated after csTimer edits, so it is used only at its original index.
     const trainerCase = normalizeTrainerCaseMetadata(value);
-    return trainerCase ? { solveIndex, trainerCase } : null;
+    return trainerCase ? { solveIndex, value: trainerCase } : null;
 }
 
-export function resolveCsTimerTrainerCaseMetadata(trainerCases, rawSolves) {
+function resolveCsTimerSolveMetadata(metadata, rawSolves, parseRecord) {
     const resolved = new Map();
-    if (!trainerCases || typeof trainerCases !== 'object' || !Array.isArray(rawSolves)) return resolved;
+    if (!metadata || typeof metadata !== 'object' || !Array.isArray(rawSolves)) return resolved;
 
     const signedRecordsByFingerprint = new Map();
-    Object.entries(trainerCases).forEach(([rawIndex, value]) => {
+    Object.entries(metadata).forEach(([rawIndex, value]) => {
         const solveIndex = Number(rawIndex);
         if (!Number.isInteger(solveIndex) || solveIndex < 0) return;
 
-        const record = parseTrainerCaseRecord(value, solveIndex);
+        const record = parseRecord(value, solveIndex);
         if (!record) return;
         if (!record.fingerprint) {
-            if (solveIndex < rawSolves.length) resolved.set(solveIndex, record.trainerCase);
+            if (solveIndex < rawSolves.length) resolved.set(solveIndex, record.value);
             return;
         }
 
@@ -143,11 +145,32 @@ export function resolveCsTimerTrainerCaseMetadata(trainerCases, rawSolves) {
 
     signedRecordsByFingerprint.forEach((records, fingerprint) => {
         const solveIndexes = solveIndexesByFingerprint.get(fingerprint) || [];
-        // Duplicate identities cannot be associated safely if their trainer
-        // cases differ, so prefer dropping metadata to corrupting case stats.
+        // Duplicate identities cannot be associated safely after csTimer edits.
         if (records.length !== 1 || solveIndexes.length !== 1) return;
-        resolved.set(solveIndexes[0], records[0].trainerCase);
+        resolved.set(solveIndexes[0], records[0].value);
     });
 
     return resolved;
+}
+
+export function resolveCsTimerTrainerCaseMetadata(trainerCases, rawSolves) {
+    return resolveCsTimerSolveMetadata(trainerCases, rawSolves, parseTrainerCaseRecord);
+}
+
+export function buildCsTimerSolveScrambleTypes(solves) {
+    const scrambleTypes = {};
+    (Array.isArray(solves) ? solves : []).forEach((solve, index) => {
+        const type = normalizeSolveScrambleType(solve?.scrambleType);
+        const fingerprint = buildInternalSolveFingerprint(solve);
+        if (type && fingerprint) scrambleTypes[String(index)] = [fingerprint, type];
+    });
+    return Object.keys(scrambleTypes).length > 0 ? scrambleTypes : null;
+}
+
+export function resolveCsTimerSolveScrambleTypes(scrambleTypes, rawSolves) {
+    return resolveCsTimerSolveMetadata(scrambleTypes, rawSolves, (record) => {
+        if (!Array.isArray(record) || typeof record[0] !== 'string' || !record[0]) return null;
+        const type = normalizeSolveScrambleType(record[1]);
+        return type ? { fingerprint: record[0], value: type } : null;
+    });
 }

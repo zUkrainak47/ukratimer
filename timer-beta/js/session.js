@@ -1,8 +1,8 @@
-import * as db from './db.js?v=2026120905';
-import { load, registerBeforeDataExportHook, save } from './storage-kv.js?v=2026120905';
-import { generateId, EventEmitter, getStartOfToday, getStartOfWeek, getStartOfMonth, normalizePhaseCount, parseCustomStatsFilter } from './utils.js?v=2026120905';
-import { settings, SETTING_SCOPE_GLOBAL } from './settings.js?v=2026120905';
-import { SCRAMBLE_TYPE_OPTIONS } from './scramble.js?v=2026120905';
+import * as db from './db.js?v=2026121001';
+import { load, registerBeforeDataExportHook, save } from './storage-kv.js?v=2026121001';
+import { generateId, EventEmitter, getStartOfToday, getStartOfWeek, getStartOfMonth, normalizePhaseCount, parseCustomStatsFilter } from './utils.js?v=2026121001';
+import { settings, SETTING_SCOPE_GLOBAL } from './settings.js?v=2026121001';
+import { SCRAMBLE_TYPE_OPTIONS } from './scramble.js?v=2026121001';
 
 const DEFAULT_SCRAMBLE_TYPE = '333';
 const LEGACY_SCRAMBLE_TYPE_STORAGE_KEY = 'scrambleType';
@@ -231,6 +231,7 @@ class SessionManager extends EventEmitter {
         /** @type {{ id: string, name: string, createdAt: number, order: number, scrambleType: string, settings: object, solveCount: number, solves: object[] }[]} */
         this._sessions = [];
         this._activeId = null;
+        this._scrambleTypeChanges = new WeakMap();
         this._ready = false;
         this._pendingSolvePersistence = new Set();
         this._failedSolvePersistence = new Map();
@@ -638,17 +639,39 @@ class SessionManager extends EventEmitter {
         }
     }
 
-    async setSessionScrambleType(id, scrambleType) {
+    async setSessionScrambleType(id, scrambleType, { shouldApply = null } = {}) {
         const session = this._sessions.find((s) => s.id === id);
         if (!session) return false;
+        if (shouldApply && !shouldApply()) return false;
 
+        // Even a selection of the same type supersedes an earlier retry.
+        const change = {};
+        this._scrambleTypeChanges.set(session, change);
         const nextScrambleType = sanitizeSessionScrambleType(scrambleType);
         if (session.scrambleType === nextScrambleType) return false;
 
         const previousType = session.scrambleType;
         session.scrambleType = nextScrambleType;
-        if (!(await this._persistSessionMetadata(session))) {
-            if (session.scrambleType === nextScrambleType) session.scrambleType = previousType;
+        const ownsChange = () => this.getSessionById(id) === session
+            && this._scrambleTypeChanges.get(session) === change;
+        let persisted;
+        try {
+            persisted = await this._persistSessionMetadata(session);
+        } catch (error) {
+            if (ownsChange()) session.scrambleType = previousType;
+            throw error;
+        }
+        if (!persisted) {
+            if (ownsChange()) session.scrambleType = previousType;
+            return false;
+        }
+        if (shouldApply && !shouldApply()) {
+            // The session/timer can change while IndexedDB commits. Roll back
+            // both copies, unless a newer puzzle selection owns this session.
+            if (ownsChange()) {
+                session.scrambleType = previousType;
+                await this._persistSessionMetadata(session);
+            }
             return false;
         }
         this.emit('sessionUpdated', id);
@@ -947,6 +970,7 @@ class SessionManager extends EventEmitter {
         phaseSplits = null,
         phaseCount = null,
         trainerCase = null,
+        scrambleType = null,
     } = {}) {
         const session = this.getActiveSession();
         this._markSolveDataMutation();
@@ -961,6 +985,7 @@ class SessionManager extends EventEmitter {
             sessionId: this._activeId,
             time: Math.round(time),
             scramble,
+            scrambleType: sanitizeSessionScrambleType(scrambleType ?? session.scrambleType),
             isManual,
             penalty,
             timestamp: Date.now(),

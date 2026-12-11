@@ -1,5 +1,5 @@
-import { load, remove, save } from './storage-kv.js?v=2026120905';
-import { EventEmitter, formatTime, generateId } from './utils.js?v=2026120905';
+import { load, remove, save } from './storage-kv.js?v=2026121001';
+import { EventEmitter, formatTime, generateId } from './utils.js?v=2026121001';
 
 const STORAGE_KEYS = Object.freeze({
     accountId: 'battleAccountId',

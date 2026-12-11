@@ -1,5 +1,6 @@
-import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatReadableDate, formatDateTime, getEffectiveTime, getSolvePhaseSplits } from './utils.js?v=2026120905';
-import { sessionManager } from './session.js?v=2026120905';
+import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatReadableDate, formatDateTime, getEffectiveTime, getSolvePhaseSplits } from './utils.js?v=2026121001';
+import { sessionManager } from './session.js?v=2026121001';
+import { SCRAMBLE_TYPE_OPTIONS, getSolveScrambleType } from './scramble.js?v=2026121001';
 
 let _overlay = null;
 let _textarea = null;
@@ -56,6 +57,8 @@ let _currentSolveIndex = null;
 let _selectedStatContext = null;
 let _onStatNavigate = null;
 let _onPrimaryModalClose = null;
+let _onRetrySolve = null;
+let _isRetryingSolve = false;
 let _currentDetailPayload = null;
 let _currentModalSource = null;
 let _ghostClickGuardCleanup = null;
@@ -435,7 +438,12 @@ function buildAverageShareContent(label, valueStr, solves, trim = 1, options = {
 }
 
 function showMobileExportToast(message, targetLayer = getActiveModalLayer()) {
-    if (!isMobileDetailLayout() || !_overlay?.classList.contains('active')) return;
+    if (!isMobileDetailLayout()) return;
+    showModalToast(message, targetLayer);
+}
+
+function showModalToast(message, targetLayer = getActiveModalLayer(), duration = 1700) {
+    if (!_overlay?.classList.contains('active')) return;
 
     const toast = targetLayer === MODAL_LAYER_SECONDARY ? _secondaryMobileExportToast : _mobileExportToast;
     if (!toast) return;
@@ -446,14 +454,14 @@ function showMobileExportToast(message, targetLayer = getActiveModalLayer()) {
         window.clearTimeout(_secondaryMobileExportToastTimeout);
         _secondaryMobileExportToastTimeout = window.setTimeout(() => {
             _secondaryMobileExportToast?.classList.remove('visible');
-        }, 1700);
+        }, duration);
         return;
     }
 
     window.clearTimeout(_mobileExportToastTimeout);
     _mobileExportToastTimeout = window.setTimeout(() => {
         _mobileExportToast?.classList.remove('visible');
-    }, 1700);
+    }, duration);
 }
 
 function clearModalGhostClickGuard() {
@@ -723,6 +731,10 @@ export function initModal() {
     _mobileMoveSessionDropdown = document.getElementById('modal-mobile-session-dropdown');
     attachMoveSessionDropdownToOverlay(_desktopMoveSessionDropdown);
     attachMoveSessionDropdownToOverlay(_mobileMoveSessionDropdown);
+
+    _overlay.querySelectorAll('button[data-retry-layer]').forEach((button) => {
+        button.addEventListener('click', () => retryModalSolve(button.dataset.retryLayer));
+    });
 
     loadModalCopyOptions();
     renderModalCopyOptionButtons();
@@ -1021,6 +1033,59 @@ export function initModal() {
 
 export function setModalStatNavigator(callback) {
     _onStatNavigate = callback;
+}
+
+export function setModalRetryHandler(callback) {
+    _onRetrySolve = callback;
+}
+
+function renderRetryActions(layer, source) {
+    const solve = source?.type === 'single' ? source.solve : null;
+    const available = Boolean(_onRetrySolve && String(solve?.scramble ?? '').trim());
+    const sessionType = sessionManager.getActiveSessionScrambleType();
+    const type = getSolveScrambleType(solve, sessionType);
+    _overlay?.querySelectorAll(`button[data-retry-layer="${layer}"]`).forEach((button) => {
+        button.hidden = !available;
+        button.disabled = _isRetryingSolve;
+        if (!available) return;
+        const puzzle = SCRAMBLE_TYPE_OPTIONS.find((option) => option.id === type)?.menuLabel || type;
+        const changesType = type !== sessionType;
+        button.textContent = changesType ? `Retry → ${puzzle}` : 'Retry';
+        button.setAttribute('aria-label', changesType ? `Retry scramble and change puzzle to ${puzzle}` : 'Retry scramble');
+    });
+    document.getElementById(`${layer}-mobile-share-actions`)?.classList.toggle('has-retry', available);
+}
+
+async function retryModalSolve(layer) {
+    const source = layer === 'modal-secondary' ? _secondaryModalSource : _currentModalSource;
+    const targetLayer = layer === 'modal-secondary' ? MODAL_LAYER_SECONDARY : MODAL_LAYER_PRIMARY;
+    if (_isRetryingSolve || source?.type !== 'single' || !_onRetrySolve) return;
+    const isCurrentSource = () => (layer === 'modal-secondary' ? _secondaryModalSource : _currentModalSource) === source;
+    const solve = { ...source.solve };
+    const type = getSolveScrambleType(solve, sessionManager.getActiveSessionScrambleType());
+    _commentInput?.blur();
+    _isRetryingSolve = true;
+    renderRetryActions('modal', _currentModalSource);
+    renderRetryActions('modal-secondary', _secondaryModalSource);
+    try {
+        const result = await _onRetrySolve(solve, type, { shouldApply: isCurrentSource });
+        if (!isCurrentSource()) return;
+        if (result !== true) {
+            showModalToast(typeof result === 'string' ? result : 'Could not retry this solve.', targetLayer, 4000);
+            return;
+        }
+        _onPrimaryModalClose = null;
+        closeSecondaryModal();
+        closeModal();
+    } catch (error) {
+        console.error('Failed to retry solve:', error);
+        if (!isCurrentSource()) return;
+        showModalToast('Could not retry this solve. Please try again.', targetLayer, 4000);
+    } finally {
+        _isRetryingSolve = false;
+        renderRetryActions('modal', _currentModalSource);
+        renderRetryActions('modal-secondary', _secondaryModalSource);
+    }
 }
 
 export function setModalCloseHandler(callback) {
@@ -1629,6 +1694,7 @@ function getCompactGridMinColumnWidth(entries) {
 }
 
 function renderMobileDetail(detailPayload) {
+    renderRetryActions('modal', _currentModalSource);
     if (!_overlay || !_mobileSummary || !_mobileShareActions || !_mobileListPanel) return;
 
     const shouldUseMobileDetail = Boolean(detailPayload) && isMobileDetailLayout();
@@ -1803,6 +1869,7 @@ function updateSecondaryStatNavigation() {
 }
 
 function renderSecondaryMobileDetail(detailPayload) {
+    renderRetryActions('modal-secondary', _secondaryModalSource);
     if (
         !_secondaryLayer
         || !_secondaryTextarea

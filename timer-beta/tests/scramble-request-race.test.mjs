@@ -68,3 +68,64 @@ test('setting a manual scramble invalidates an in-flight generated scramble', as
     assert.equal(isCurrentScrambleManual(), true);
     assert.equal(getCurrentTrainerCase(), null);
 });
+
+test('previous always returns the scramble just used across repeated attempts', async () => {
+    const { getPrevScramble, getNextScramble, getCurrentTrainerCase } = await import('../js/scramble.js');
+    setScrambleType('pll');
+    setPllCaseSelection(['h']);
+    const original = await getScramble();
+    await getScramble();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+        assert.equal(getPrevScramble(), original);
+        assert.deepEqual(getCurrentTrainerCase(), { trainerId: 'pll', caseId: 'h' });
+        await getScramble();
+    }
+    assert.equal(getPrevScramble(), original);
+    const queued = await getNextScramble();
+    assert.equal(getCurrentScramble(), queued);
+});
+
+test('retry switches types, preserves exact text and existing trainer cases, and cancels pending generation', async () => {
+    const { retrySolveScramble, getCurrentScrambleType, getSelectedScrambleType, getPrevScramble } = await import('../js/scramble.js');
+    setScrambleType('ll');
+    const stale = getScramble();
+    const solve = { scramble: "R U R' U'", trainerCase: { trainerId: 'pll', caseId: 'ua' } };
+    assert.equal(retrySolveScramble(solve), true);
+    assert.equal(await stale, null);
+    assert.equal(getCurrentScramble(), solve.scramble);
+    assert.equal(getSelectedScrambleType(), 'pll');
+    assert.equal(getCurrentScrambleType(), 'pll');
+    assert.deepEqual(getCurrentTrainerCase(), solve.trainerCase);
+    await getScramble();
+    assert.equal(getPrevScramble(), solve.scramble);
+    assert.deepEqual(getCurrentTrainerCase(), solve.trainerCase);
+    assert.equal(retrySolveScramble({ scramble: '' }, '333'), false);
+    assert.equal(getCurrentScramble(), solve.scramble);
+    assert.equal(retrySolveScramble({ scramble: "U R2 F'", isManual: true }, '222'), true);
+    assert.equal(getCurrentScramble(), "U R2 F'");
+    assert.equal(isCurrentScrambleManual(), true);
+    assert.equal(retrySolveScramble({ scramble: "  R U R' U'  " }, 'pll'), true);
+    assert.equal(getCurrentScramble(), "  R U R' U'  ");
+    assert.equal(getCurrentTrainerCase(), null);
+});
+
+test('retrying typed trainer times preserves case metadata until the scramble is edited', async () => {
+    const { retrySolveScramble, getPrevScramble } = await import('../js/scramble.js');
+    for (const trainerCase of [
+        { trainerId: 'oll', caseId: '1' },
+        { trainerId: 'pll', caseId: 'ua' },
+    ]) {
+        const solve = { scramble: "R U R' U'", isManual: true, trainerCase };
+        assert.equal(retrySolveScramble(solve), true);
+        assert.deepEqual(getCurrentTrainerCase(), trainerCase);
+        assert.equal(isCurrentScrambleManual(), false);
+        await getScramble();
+        assert.equal(getPrevScramble(), solve.scramble);
+        assert.deepEqual(getCurrentTrainerCase(), trainerCase);
+        setCurrentScramble('R U2');
+        assert.equal(getCurrentTrainerCase(), null);
+        assert.equal(isCurrentScrambleManual(), true);
+        assert.equal(solve.isManual, true);
+        assert.deepEqual(solve.trainerCase, trainerCase);
+    }
+});

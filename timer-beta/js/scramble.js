@@ -1,12 +1,13 @@
-import { load, save } from './storage-kv.js?v=2026120905';
+import { load, save } from './storage-kv.js?v=2026121001';
+import { inferScrambleType, normalizeSolveScrambleType } from './scramble-type.mjs?v=2026121001';
 import {
     OLL_CASE_IDS,
     PLL_CASE_IDS,
     sanitizeOllCaseSelection,
     sanitizePllCaseSelection,
-} from './trainer-case-ids.js?v=2026120905';
+} from './trainer-case-ids.js?v=2026121001';
 
-const ASSET_VERSION = '2026120905';
+const ASSET_VERSION = '2026121001';
 const SCRAMBLE_WORKER_URL = new URL(`./scramblers/scramble-worker.js?v=${ASSET_VERSION}`, import.meta.url);
 const HEAVY_WORKER_SCRAMBLE_TYPES = new Set(['444', 'fto']);
 const BACKGROUND_444_PRECACHE_DELAY_MS = 3500;
@@ -689,20 +690,25 @@ function resetScrambleHistory() {
     _isViewingPrev = false;
 }
 
+function pushScrambleEntry(entry) {
+    // History follows the scramble being used, including repeated attempts.
+    _prevScramble = getActiveScrambleEntry();
+    _currentScramble = entry;
+    _isViewingPrev = false;
+}
+
 function pushNewScramble(scrambleValue, type = _scrambleType, isManual = false) {
     const entryType = sanitizeScrambleType(type);
     const normalizedEntry = isManual
         ? { text: String(scrambleValue ?? ''), caseId: null }
         : normalizeGeneratedScrambleEntryForType(entryType, scrambleValue);
 
-    _prevScramble = _currentScramble;
-    _currentScramble = {
+    pushScrambleEntry({
         text: getGeneratedScrambleText(normalizedEntry),
         caseId: normalizedEntry && typeof normalizedEntry === 'object' ? normalizedEntry.caseId : null,
         isManual,
         type: entryType,
-    };
-    _isViewingPrev = false;
+    });
 }
 
 export function getSelectedScrambleType() {
@@ -899,6 +905,30 @@ export async function getNextScramble() {
 
 export function getCurrentScramble() {
     return getActiveScrambleEntry()?.text ?? '';
+}
+
+export function getSolveScrambleType(solve, preferredType = '333') {
+    const recordedType = normalizeSolveScrambleType(solve?.scrambleType);
+    if (recordedType) return recordedType;
+    if (solve?.trainerCase?.trainerId === 'oll') return 'll';
+    if (solve?.trainerCase?.trainerId === 'pll') return 'pll';
+    return inferScrambleType(solve?.scramble, preferredType);
+}
+
+export function retrySolveScramble(solve, type = getSolveScrambleType(solve)) {
+    if (!SCRAMBLE_TYPE_SET.has(type) || !String(solve?.scramble ?? '').trim()) return false;
+    setScrambleType(type);
+    _scrambleRequestRevision += 1;
+    const trainerId = type === 'll' ? 'oll' : type === 'pll' ? 'pll' : null;
+    const validCaseIds = type === 'll' ? OLL_CASE_ID_SET : type === 'pll' ? PLL_CASE_ID_SET : null;
+    const caseId = trainerId && solve.trainerCase?.trainerId === trainerId && validCaseIds.has(solve.trainerCase.caseId)
+        ? solve.trainerCase.caseId : null;
+    // Imported trainer scrambles may have no case ID. Retry the original text
+    // directly instead of passing it through generated-scramble normalization.
+    // A typed time also sets solve.isManual. Valid trainer metadata identifies
+    // a generated scramble even when its original time was entered manually.
+    pushScrambleEntry({ text: solve.scramble, caseId, type, isManual: Boolean(solve.isManual) && !caseId });
+    return true;
 }
 
 export function setCurrentScramble(scrambleStr) {

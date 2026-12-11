@@ -1,4 +1,4 @@
-import * as db from './db.js?v=2026120905';
+import * as db from './db.js?v=2026121001';
 import {
     STORAGE_PREFIX,
     load,
@@ -6,19 +6,21 @@ import {
     remove,
     registerBeforeDataExportHook,
     runBeforeDataExportHooks as _runBeforeDataExportHooks,
-} from './storage-kv.js?v=2026120905';
+} from './storage-kv.js?v=2026121001';
 import {
     SETTING_SCOPE_GLOBAL,
     SETTING_SCOPE_SESSION,
     SUMMARY_STATS_SCOPE_SETTING_KEYS,
     normalizeSettingScopes,
-} from './setting-scopes.js?v=2026120905';
+} from './setting-scopes.js?v=2026121001';
 import {
     buildCsTimerTrainerCaseMetadata,
+    buildCsTimerSolveScrambleTypes,
     buildCsTimerTrainerSelections,
     normalizeCsTimerTrainerSelections,
     resolveCsTimerTrainerCaseMetadata,
-} from './cstimer-trainer-metadata.mjs?v=2026120905';
+    resolveCsTimerSolveScrambleTypes,
+} from './cstimer-trainer-metadata.mjs?v=2026121001';
 
 export { load, save, remove, registerBeforeDataExportHook };
 
@@ -1793,7 +1795,7 @@ export async function importSessionCsv(text, { mode = IMPORT_MODE_REWRITE, onPro
 // ──── csTimer Format Conversion ────
 
 const UKRA_TIMER_CSTIMER_META_KEY = 'ukraTimerMeta';
-const UKRA_TIMER_CSTIMER_META_VERSION = 3;
+const UKRA_TIMER_CSTIMER_META_VERSION = 4;
 const UKRA_TIMER_CSTIMER_SESSION_META_ID_KEY = 'ukraTimerSessionId';
 const CSTIMER_SCRAMBLE_TYPE_TO_INTERNAL = Object.freeze({
     '222so': '222',
@@ -2808,6 +2810,10 @@ export async function importCsTimer(csData, { mode = IMPORT_MODE_REWRITE, onProg
             matchedMetadataSession?.trainerCases,
             session.solves,
         );
+        session.scrambleTypesBySolveIndex = resolveCsTimerSolveScrambleTypes(
+            matchedMetadataSession?.solveScrambleTypes,
+            session.solves,
+        );
 
         if (!session.hasNativeScrambleType && metadataScrambleType) {
             session.scrambleType = metadataScrambleType;
@@ -2888,6 +2894,7 @@ export async function importCsTimer(csData, { mode = IMPORT_MODE_REWRITE, onProg
 
             const timestamp = Number(timestampSec) * 1000;
             const trainerCase = session.trainerCasesBySolveIndex.get(solveIndex) || null;
+            const solveScrambleType = session.scrambleTypesBySolveIndex.get(solveIndex);
             if (Number.isFinite(timestamp) && timestamp >= 0 && !hasTimestamp) {
                 sessionCreatedAt = timestamp;
                 hasTimestamp = true;
@@ -2903,6 +2910,7 @@ export async function importCsTimer(csData, { mode = IMPORT_MODE_REWRITE, onProg
                 timestamp: Number.isFinite(timestamp) && timestamp >= 0 ? timestamp : Date.now(),
                 comment: (comment && typeof comment === 'string') ? comment : '',
                 ...(trainerCase ? { trainerCase } : {}),
+                ...(solveScrambleType ? { scrambleType: solveScrambleType } : {}),
                 ...(phaseInfo.phaseSplits.length > 1
                     ? { phaseSplits: phaseInfo.phaseSplits, phaseCount: phaseInfo.phaseCount }
                     : {}),
@@ -3110,6 +3118,7 @@ export async function exportCsTimer() {
             .slice()
             .sort((a, b) => a.timestamp - b.timestamp);
         const trainerCases = buildCsTimerTrainerCaseMetadata(sessionSolves);
+        const solveScrambleTypes = buildCsTimerSolveScrambleTypes(sessionSolves);
 
         metadataSessions.push({
             sessionId: session.id,
@@ -3117,6 +3126,7 @@ export async function exportCsTimer() {
             scrambleType: session.scrambleType || '333',
             settings: _getSessionScopedSettings(session.settings, settingScopes),
             ...(trainerCases ? { trainerCases } : {}),
+            ...(solveScrambleTypes ? { solveScrambleTypes } : {}),
         });
 
         csData[key] = sessionSolves.map(solve => {

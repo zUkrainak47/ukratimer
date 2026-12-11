@@ -15,7 +15,7 @@ const timerIdleSource = appSource.slice(
 const registerSwSource = appSource.slice(
     appSource.indexOf('const APP_BUILD_ID ='),
     appSource.indexOf('// ──── Solves table virtualization state ────'),
-).replace("new URL('../sw.js?v=2026120905', import.meta.url)", "new URL('https://ukratimer.com/timer-beta/sw.js?v=2026120905')");
+).replace("new URL('../sw.js?v=2026121001', import.meta.url)", "new URL('https://ukratimer.com/timer-beta/sw.js?v=2026121001')");
 
 function deferred() {
     let resolve;
@@ -341,13 +341,13 @@ for (const source of ['solves', 'settings']) {
     });
 }
 
-function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old', waiting = false, buildId = '2026120905' } = {}) {
+function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old', waiting = false, buildId = '2026121001' } = {}) {
     const shownCalls = [], messages = [], installingListeners = [], updateFoundListeners = [], controllerListeners = [];
     const timeouts = new Map();
     let timeoutId = 0;
     const worker = {
         // A registration can receive different contents at the same script URL.
-        scriptURL: 'https://ukratimer.com/timer-beta/sw.js?v=2026120905',
+        scriptURL: 'https://ukratimer.com/timer-beta/sw.js?v=2026121001',
         state: waiting ? 'installed' : 'installing',
         addEventListener: (_type, listener) => installingListeners.push(listener),
         postMessage(message, ports) {
