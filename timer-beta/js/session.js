@@ -1,17 +1,16 @@
-import * as db from './db.js?v=2026121203';
-import { load, registerBeforeDataExportHook, save } from './storage-kv.js?v=2026121203';
-import { generateId, EventEmitter, getStartOfToday, getStartOfWeek, getStartOfMonth, normalizePhaseCount, parseCustomStatsFilter } from './utils.js?v=2026121203';
-import { settings, SETTING_SCOPE_GLOBAL } from './settings.js?v=2026121203';
-import { SCRAMBLE_TYPE_OPTIONS } from './scramble.js?v=2026121203';
+import { isTrainerId } from '../src/domain/trainers.ts';
+import * as db from './db.js';
+import { load, registerBeforeDataExportHook, save } from './storage-kv.js';
+import { generateId, EventEmitter, getStartOfToday, getStartOfWeek, getStartOfMonth, normalizePhaseCount, parseCustomStatsFilter } from './utils.js';
+import { settings, SETTING_SCOPE_GLOBAL } from './settings.js';
+import { normalizeSolveScrambleType } from '../src/domain/scrambles.ts';
 
 const DEFAULT_SCRAMBLE_TYPE = '333';
 const LEGACY_SCRAMBLE_TYPE_STORAGE_KEY = 'scrambleType';
-const SCRAMBLE_TYPE_SET = new Set(SCRAMBLE_TYPE_OPTIONS.map((option) => option.id));
 const BULK_OPERATION_YIELD_INTERVAL = 2000;
 
 function sanitizeSessionScrambleType(value) {
-    const normalized = typeof value === 'string' ? value.trim().toLowerCase() : '';
-    return SCRAMBLE_TYPE_SET.has(normalized) ? normalized : DEFAULT_SCRAMBLE_TYPE;
+    return normalizeSolveScrambleType(value) ?? DEFAULT_SCRAMBLE_TYPE;
 }
 
 function getLegacyScrambleTypeFallback() {
@@ -996,7 +995,7 @@ class SessionManager extends EventEmitter {
         }
         const trainerId = String(trainerCase?.trainerId ?? '').trim().toLowerCase();
         const caseId = String(trainerCase?.caseId ?? '').trim().toLowerCase();
-        if (['oll', 'pll', 'cmll', 'zbll'].includes(trainerId) && caseId) {
+        if (isTrainerId(trainerId) && caseId) {
             solve.trainerCase = {
                 trainerId,
                 caseId,

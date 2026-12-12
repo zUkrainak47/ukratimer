@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStorageHarness } from './helpers/storage-harness.mjs';
 import { ScrambleWorkerHarness } from './helpers/scramble-worker-harness.mjs';
-import { DEFAULT_ZBLL_CASE_IDS, CMLL_CASE_IDS } from '../js/trainer-case-ids.js';
+import { DEFAULT_ZBLL_CASE_IDS, CMLL_CASE_IDS } from '../src/domain/trainers.ts';
 const harness = createStorageHarness();
 for (const key of ['indexedDB', 'IDBKeyRange', 'localStorage', 'document']) globalThis[key] = harness[key];
 const idleCallbacks = [];
@@ -10,7 +10,7 @@ globalThis.window = { setTimeout, clearTimeout, requestIdleCallback: (callback) 
 globalThis.Worker = ScrambleWorkerHarness;
 localStorage.setItem('cubetimer_scrambleQueues', JSON.stringify({ cmll: ['R U'], zbll: ['F2 U2'] }));
 const scramble = await import('../js/scramble.js');
-const db = await import('../js/db.js?v=2026121203');
+const db = await import('../js/db.js');
 const { sessionManager } = await import('../js/session.js');
 const { exportAll, importAll, exportCsTimer, importCsTimer } = await import('../js/storage.js');
 const settle = () => new Promise(setImmediate);
@@ -70,6 +70,8 @@ test('changing selection discards a pending queue fill and persisted queues reta
 });
 
 test('CMLL/ZBLL solves, stats, and selections survive native and csTimer rewrite/merge backups', async () => {
+    scramble.setTrainerCaseSelection('cmll', ['l-2']);
+    scramble.setTrainerCaseSelection('zbll', ['h4-8']);
     await db.replaceAllData([{ id: 'source', name: 'Trainer', createdAt: 1, order: 0, scrambleType: 'cmll', settings: {} }], []);
     const manager = new sessionManager.constructor();
     await manager.init();
@@ -106,6 +108,8 @@ test('CMLL/ZBLL solves, stats, and selections survive native and csTimer rewrite
 });
 
 test('restoring a selection rejects stale queued cases before first display and preserves eligible entries', async () => {
+    await db.replaceAllData([{ id: 'source', name: 'Trainer', createdAt: 1, order: 0, scrambleType: '333', settings: {} }], []);
+    localStorage.setItem('cubetimer_activeSessionId', JSON.stringify('source'));
     const cases = [
         ['oll', 'll', '1', '57'], ['pll', 'pll', 'ua', 'h'],
         ['cmll', 'cmll', 'h-1', 'l-2'], ['zbll', 'zbll', 'u1-1', 'h4-8'],

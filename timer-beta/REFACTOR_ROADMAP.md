@@ -1,0 +1,61 @@
+# UkraTimer migration handoff
+
+## Phase 1 delivered
+
+Baseline was clean at `6cd40d4`. Work is confined to the beta. The regular site, battle server and authentication worker remain unchanged.
+
+- Node 24, npm lockfile, Vite static build, strict TypeScript and Svelte 5, ESLint, Prettier, Vitest and Playwright. [AGENTS.md](AGENTS.md) has the commands. [ARCHITECTURE.md](ARCHITECTURE.md) covers ownership, storage, updates and publishing.
+- Replaced synchronized asset query strings with output hashes, a classic worker directory hash and a generated precache and build ID. Changed beta navigation to use the installed shell. Updates retain the active solve and persistence checks. Development and preview use different ports.
+- Migrated OLL, PLL, CMLL and ZBLL dialogs, saved selections, statistics, diagram rendering and csTimer trainer metadata. Removed the old app-level trainer renderer, mutable draft globals, repeated setters and HTML. The trainer feature provides the first example for other migrations.
+- Moved puzzle inference and settings scope definitions into the domain. The session manager no longer imports the scramble engine for its list of supported types.
+- Kept the existing local algorithms, cube simulation, csTimer vendor data and worker pool, chunk storage, stats calculations, hardware protocols and backend integrations.
+
+### Verification record
+
+All 195 original Node tests passed together before changes. Both reported worker trainer tests failed individually and now pass independently. Run each with `node --test --test-name-pattern="solves, stats" tests/worker-trainer-flow.test.mjs` and `node --test --test-name-pattern="restoring a selection" tests/worker-trainer-flow.test.mjs` from here.
+
+The post-migration suites passed with 29 regular Node tests, 157 beta Node tests, 26 Vitest cases and 25 Playwright runs. Nine beta Node tests that sliced trainer functions out of the old source were replaced. The replacements cover the three family actions, draft state, deferred previews, compact and accessible labels, stats after delayed reads, and both allowed and forbidden delayed opens. The browser suite verifies cached fonts after actual installation. The existing exhaustive SVG geometry and generated case tests still run.
+
+Playwright runs the trainer flows in development and production. Production also covers timer persistence, retry, sessions, backup file download and import, touch and history at 390×844, 568×320, 667×375 and 844×390, offline reload and a two-build, two-tab update during timing. The update test builds a distinguishable earlier release with Vite and serves both versions from a temporary loopback static server. A separate local experiment upgraded an archived `6cd40d4` installation during a CMLL solve and verified the result and selection after offline reload. Two builds to separate directories compared byte-for-byte equal locally.
+
+Review fixes included browser Back from shared solve details, keyboard shortcut isolation, retaining the case grid on tab changes, cancelling obsolete case restoration, numeric OLL metadata and reporting when puzzle persistence fails after the selection has saved. The latter test deliberately produces a quota error. Some Node recovery tests also log expected errors.
+
+### Local performance sample
+
+Five alternating fresh Chromium contexts per version on the same loopback static server, 1440×900, service workers blocked, external HTTPS requests blocked. Timings use Playwright observation of the first visible non-loading scramble after page load and a click on ZBLL configuration until the first input is visible. The size is the sum of decoded same-origin resource timing entries in the page at startup. It excludes the document, worker-internal traffic and offline installation. Rounded medians are illustrative.
+
+| Measurement | Archived baseline | Phase 1 build |
+| --- | ---: | ---: |
+| Page startup resources | 2.04 MB | 1.06 MB |
+| First scramble observed | 203 ms | 174 ms |
+| First ZBLL grid observed | 121 ms | 128 ms |
+
+The production entry remains about 633 kB minified, 174 kB gzip. Vite warns above 500 kB. The lazy Svelte trainer chunk is about 71 kB minified, 27 kB gzip. This sample does not establish a timing precision or memory guarantee. Measure on physical devices before drawing release conclusions.
+
+## Phase 1.1 stabilization
+
+Compared the archived `6cd40d4` beta and production builds on isolated loopback origins with synthetic data. Restored trainer opening and closing motion, full-width compact tabs outside ZBLL, and offline monitoring during migration from a versioned worker URL. Focus returns after the exit so shortcuts and timer starts remain blocked through the transition.
+
+The local gate passed with 158 beta Node tests, 26 Vitest cases and 36 Chromium runs. The separate regular suite passed 29 tests. Browser checks pause real transitions, inspect intermediate opacity and transform, compare controls to panel bounds and check the installed cache against the built files. These assertions avoid dependence on platform font rasterization. Keep visual comparisons for release review.
+
+All four trainers were sampled in Chromium at 15 viewport sizes with default, OLED and custom light settings. Firefox smoke checks covered desktop and short landscape. The archived and migrated apps both needed a reload to reflect a live system reduced-motion change in the tested Chromium setup. Check this separately from trainer parity.
+
+## Remaining boundaries and risks
+
+- `js/app.js` still has roughly 18,100 lines. It owns keyboard routing, much of history and focus, menus, panel layout, theme application, settings, timer UI, hardware orchestration, session controls, graphs and battles. Shared confirm and solve details remain in `js/modal.js`.
+- Legacy JS is not generally type checked. The settings scope model covers the scope map. Solve and session read models cover the trainer's needs. Full settings, solve, session, worker and backup schemas remain incremental work. The legacy Node suite still uses VM extraction outside migrated areas.
+- `js/scramble.js` owns the queue and worker integration. Classic worker configs must match the registry. Regenerating case data or changing vendored algorithms needs the exhaustive state tests. No timer ticks pass through Svelte.
+- Raw csTimer rows load at startup for synchronous case validation. Large grids keep controls accessible while deferring SVGs. Stats cancellation prevents stale publication, but an IndexedDB cursor already running can finish. Selection storage and session metadata use separate stores and can succeed independently.
+- Real devices, Safari/WebKit, full Firefox coverage, Bluetooth, Stackmat, live Drive and battle services, production hosting headers, low-storage eviction and very large real profiles still need release testing. The browser suite uses Chromium and isolated local data.
+- The beta source requires a build before hosting. Repository-wide CI and deployment settings were left untouched. Run the local gate for every change. Any future publishing workflow must stage `dist/` at the existing beta URL while preserving all siblings.
+
+## Phase 2 objectives
+
+1. Re-establish the baseline. Start with one bounded UI feature such as session selection. Test create, rename, delete, switch, delayed hydration, rollback and focus before extraction.
+2. Introduce a typed application composition point. Extract shared modal history, focus restoration and shortcut ownership with tests for stacked dialogs, typing mode, active inspection and mobile Back. Move the trainer's ports out of the legacy shell as these become available.
+3. Move settings, timer presentation, session management and statistics panels to feature-owned Svelte views in small complete slices. Subscribe only to the changes each view needs. Keep the high-frequency display and timing engine isolated. Preserve selected-session and filtered-stat semantics, graph virtualization and deferred panels.
+4. Remove each superseded renderer and its event handlers immediately. Replace the associated source-extraction tests with API and browser tests. Retire `js/app.js` when the last integration is moved.
+
+## Phase 3 objectives
+
+Consolidate persistence and import/export validation without changing compatibility. Rehearse interrupted writes, blocked upgrades, orphan recovery, duplicate and reordered records, mixed regular and beta tabs, and cross-version restores. Modernize remaining adapters and modules with measured performance budgets. Exercise installed PWAs, real hardware, mobile browsers, large sessions and live integrations in a safe staging environment. Evaluate a shared regular and beta build with separate cache ownership. Add repository CI, static staging, rollback and deployment verification after the release model is agreed.

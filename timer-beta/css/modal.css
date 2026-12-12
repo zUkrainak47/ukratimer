@@ -13,7 +13,8 @@
     transition: opacity var(--transition-base), visibility 0s linear 200ms;
 }
 
-.modal-overlay.active {
+/* An inert, exiting dialog retains the timer's active input guard until teardown. */
+.modal-overlay.active:where(:not(.is-closing)) {
     opacity: 1;
     visibility: visible;
     pointer-events: all;
@@ -35,7 +36,7 @@
     transition: transform var(--transition-base);
 }
 
-.modal-overlay.active .modal-box {
+.modal-overlay.active:where(:not(.is-closing)) .modal-box {
     transform: scale(1) translateY(0);
 }
 
@@ -2753,14 +2754,17 @@
 @media (max-height: 540px) and (min-width: 500px) {
     .trainer-cases-modal-body {
         display: grid;
-        grid-template-columns: repeat(2, minmax(0, 1fr));
+        grid-template-columns: minmax(0, 1fr);
         grid-template-rows: auto minmax(0, 1fr);
         gap: 6px 12px;
     }
 
+    .trainer-cases-modal-body:has(.trainer-family-filter:not([hidden])) {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
     .trainer-family-filter,
     .trainer-cases-tabs { margin-bottom: 0; }
-    .trainer-family-filter[hidden] + .trainer-cases-tabs,
     .trainer-cases-tab-panel { grid-column: 1 / -1; }
 
     .trainer-cases-grid.is-grouped,

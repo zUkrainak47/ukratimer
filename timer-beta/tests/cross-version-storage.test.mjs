@@ -59,7 +59,7 @@ function createWorker(app, caches, windowCount = 1) {
             handlers.get('activate')({ waitUntil: (promise) => { completion = promise; } });
             await completion;
         },
-        navigate: (requestUrl) => context.networkFirstNavigation({ url: requestUrl }),
+        navigate: (requestUrl) => (context.installedNavigation ?? context.networkFirstNavigation)({ url: requestUrl }),
         asset: (requestUrl) => context.cacheFirst({ url: requestUrl }, vm.runInContext('APP_CACHE_NAME', context)),
         async fetchUpload() {
             let response;

@@ -1,22 +1,19 @@
+import { registerServiceWorker } from '../src/app/updates.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { renderWorker } from '../scripts/offline.mjs';
 
 const appSource = fs.readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
 const updateToastSource = appSource.slice(
     appSource.indexOf('let _swUpdateToastWorker = null;'),
-    appSource.indexOf('async function registerServiceWorker()'),
+    appSource.indexOf('const APP_BUILD_ID ='),
 );
 const timerIdleSource = appSource.slice(
     appSource.indexOf('function canOpenSettingsPanel()'),
     appSource.indexOf('function toggleDeltaDisplayShortcut()'),
 );
-const registerSwSource = appSource.slice(
-    appSource.indexOf('const APP_BUILD_ID ='),
-    appSource.indexOf('// ──── Solves table virtualization state ────'),
-).replace("new URL('../sw.js?v=2026121203', import.meta.url)", "new URL('https://ukratimer.com/timer-beta/sw.js?v=2026121203')");
-
 function deferred() {
     let resolve;
     const promise = new Promise((done) => { resolve = done; });
@@ -26,7 +23,7 @@ function deferred() {
 const settle = () => new Promise(setImmediate);
 
 test('activation retains older assets for other tabs and offline navigation prefers the current app', async () => {
-    const swSource = fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+    const swSource = renderWorker('fixture', []);
     const currentName = swSource.match(/const APP_CACHE_NAME = '([^']+)'/)[1];
     const appUrl = 'https://ukratimer.com/timer-beta/';
     const oldModuleUrl = `${appUrl}js/storage.js?v=old`;
@@ -69,7 +66,7 @@ test('activation retains older assets for other tabs and offline navigation pref
         await activated;
         assert.equal(cachesByName.has(oldName), windowCount > 1, 'keep old modules while another tab can need them');
         assert.equal(cachesByName.has('ukratimer-user-assets-v1'), true);
-        assert.equal(await context.networkFirstNavigation({ url: appUrl }), 'current page', 'reloads must use the current offline app, not an earlier cached page');
+        assert.equal(await (context.installedNavigation ?? context.networkFirstNavigation)({ url: appUrl }), 'current page', 'reloads must use the current offline app, not an earlier cached page');
         if (windowCount > 1) {
             assert.equal(await context.cacheFirst({ url: oldModuleUrl }, currentName), 'old module');
         }
@@ -341,13 +338,13 @@ for (const source of ['solves', 'settings']) {
     });
 }
 
-function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old', waiting = false, buildId = '2026121203' } = {}) {
+function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old', waiting = false, buildId = 'fixture' } = {}) {
     const shownCalls = [], messages = [], installingListeners = [], updateFoundListeners = [], controllerListeners = [];
     const timeouts = new Map();
     let timeoutId = 0;
     const worker = {
         // A registration can receive different contents at the same script URL.
-        scriptURL: 'https://ukratimer.com/timer-beta/sw.js?v=2026121203',
+        scriptURL: 'https://ukratimer.com/timer-beta/sw.js',
         state: waiting ? 'installed' : 'installing',
         addEventListener: (_type, listener) => installingListeners.push(listener),
         postMessage(message, ports) {
@@ -365,7 +362,7 @@ function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old',
         register: async () => registration,
         addEventListener: (_type, listener) => controllerListeners.push(listener),
     };
-    const context = vm.createContext({
+    const browser = {
         URL,
         MessageChannel: class {
             constructor() {
@@ -377,18 +374,15 @@ function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old',
             }
         },
         console: { warn() {} },
-        window: {
-            location: { protocol: 'https:' },
+
+            location: { protocol: 'https:', href:'https://ukratimer.com/timer-beta/' },
             setTimeout: (callback) => { timeouts.set(++timeoutId, callback); return timeoutId; },
             clearTimeout: (id) => timeouts.delete(id),
-        },
         navigator: { serviceWorker },
-        showServiceWorkerUpdateToast: (reg, notifiedWorker) => shownCalls.push({ reg, worker: notifiedWorker }),
-    });
-    vm.runInContext(registerSwSource, context);
+    };
     return {
-        register: () => context.registerServiceWorker(),
-        shownCalls, messages, installingListeners, updateFoundListeners,
+        register: () => registerServiceWorker('fixture', (reg, worker) => shownCalls.push({ reg, worker }), browser),
+        browser, registration, shownCalls, messages, installingListeners, updateFoundListeners,
         installed() {
             worker.state = 'installed';
             registration.waiting = worker;
@@ -401,6 +395,23 @@ function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old',
         expire: () => [...timeouts.values()].forEach((callback) => callback()),
     };
 }
+
+test('an offline legacy controller keeps watching its registration without fetching the new script URL', async () => {
+    const h = createRegistrationHarness({ waiting: true, buildId: 'future-build' });
+    const { navigator } = h.browser;
+    navigator.onLine = false;
+    let registrations = 0;
+    navigator.serviceWorker.register = async () => {
+        registrations++;
+        return h.registration;
+    };
+    navigator.serviceWorker.getRegistration = async () => h.registration;
+    await h.register();
+    await settle();
+    assert.equal(registrations, 0);
+    assert.equal(h.shownCalls.length, 1, 'a previously installed update must remain available');
+    assert.equal(h.updateFoundListeners.length, 1);
+});
 
 test('first beta install under a regular controller does not prompt for an update', async () => {
     const h = createRegistrationHarness({ controllerPath: '/sw.js?v=regular' });
@@ -447,12 +458,12 @@ test('workers without build replies conservatively prompt existing beta pages, b
 });
 
 test('the beta worker reports its embedded build independently of its registration URL', () => {
-    const source = fs.readFileSync(new URL('../sw.js', import.meta.url), 'utf8');
+    const source = renderWorker('fixture', []);
     const handlers = new Map(), replies = [];
     vm.runInNewContext(source, {
         self: { addEventListener: (type, handler) => handlers.set(type, handler) },
     });
     handlers.get('message')({ data: { type: 'GET_BUILD_ID' }, ports: [{ postMessage: (reply) => replies.push(reply) }] });
-    const expectedBuild = appSource.match(/const APP_BUILD_ID = '([^']+)'/)[1];
+    const expectedBuild = 'fixture';
     assert.equal(replies[0].buildId, expectedBuild);
 });

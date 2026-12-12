@@ -5,7 +5,7 @@ import { createStorageHarness } from './helpers/storage-harness.mjs';
 const harness = createStorageHarness();
 for (const key of ['indexedDB', 'IDBKeyRange', 'localStorage', 'document']) globalThis[key] = harness[key];
 globalThis.window = { setTimeout, clearTimeout, requestIdleCallback() {} };
-const db = await import('../js/db.js?v=2026121203');
+const db = await import('../js/db.js');
 const { sessionManager } = await import('../js/session.js');
 const { exportAll, importAll, exportCsTimer, importCsTimer } = await import('../js/storage.js');
 const { getSolveScrambleType, retrySolveScramble, getSelectedScrambleType, getCurrentTrainerCase } = await import('../js/scramble.js');

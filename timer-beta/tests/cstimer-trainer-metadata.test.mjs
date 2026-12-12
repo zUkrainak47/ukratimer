@@ -1,5 +1,5 @@
 import test from 'node:test';
-import { CMLL_CASE_IDS, DEFAULT_ZBLL_CASE_IDS } from '../js/trainer-case-ids.js';
+import { CMLL_CASE_IDS, DEFAULT_ZBLL_CASE_IDS } from '../src/domain/trainers.ts';
 import assert from 'node:assert/strict';
 
 import {
@@ -10,7 +10,7 @@ import {
     normalizeTrainerCaseMetadata,
     resolveCsTimerTrainerCaseMetadata,
     resolveCsTimerSolveScrambleTypes,
-} from '../js/cstimer-trainer-metadata.mjs';
+} from '../src/infrastructure/csTimer.ts';
 
 function solve({ timestamp = 1_700_000_000_123, time = 1234, scramble = 'R U', trainerCase = null, scrambleType = null } = {}) {
     return { timestamp, time, scramble, ...(trainerCase ? { trainerCase } : {}), ...(scrambleType ? { scrambleType } : {}) };

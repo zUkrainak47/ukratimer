@@ -30,7 +30,7 @@ const {
     getScramble,
     isCurrentScrambleManual,
     setCurrentScramble,
-    setPllCaseSelection,
+    setTrainerCaseSelection,
     setScrambleType,
 } = await import('../js/scramble.js');
 
@@ -48,10 +48,10 @@ test('a scramble request from the previous type cannot overwrite the current tra
 
 test('a scramble request using a previous trainer selection is discarded', async () => {
     setScrambleType('pll');
-    setPllCaseSelection(['ua', 'ub']);
+    setTrainerCaseSelection('pll', ['ua', 'ub']);
     const staleSelectionRequest = getScramble();
 
-    setPllCaseSelection(['h']);
+    setTrainerCaseSelection('pll', ['h']);
     const currentSelectionRequest = getScramble();
 
     assert.equal(await staleSelectionRequest, null);
@@ -72,7 +72,7 @@ test('setting a manual scramble invalidates an in-flight generated scramble', as
 test('previous always returns the scramble just used across repeated attempts', async () => {
     const { getPrevScramble, getNextScramble, getCurrentTrainerCase } = await import('../js/scramble.js');
     setScrambleType('pll');
-    setPllCaseSelection(['h']);
+    setTrainerCaseSelection('pll', ['h']);
     const original = await getScramble();
     await getScramble();
     for (let attempt = 0; attempt < 3; attempt += 1) {

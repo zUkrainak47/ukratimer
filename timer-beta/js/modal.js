@@ -1,6 +1,6 @@
-import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatReadableDate, formatDateTime, getEffectiveTime, getSolvePhaseSplits } from './utils.js?v=2026121203';
-import { sessionManager } from './session.js?v=2026121203';
-import { SCRAMBLE_TYPE_OPTIONS, getSolveScrambleType } from './scramble.js?v=2026121203';
+import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatReadableDate, formatDateTime, getEffectiveTime, getSolvePhaseSplits } from './utils.js';
+import { sessionManager } from './session.js';
+import { SCRAMBLE_TYPE_OPTIONS, getSolveScrambleType } from './scramble.js';
 
 let _overlay = null;
 let _textarea = null;

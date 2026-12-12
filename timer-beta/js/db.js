@@ -1,3 +1,4 @@
+import { isTrainerId } from '../src/domain/trainers.ts';
 const DB_NAME = 'UkraTimerDB';
 const DB_VERSION = 2;
 const STORAGE_PREFIX = 'cubetimer_';
@@ -1113,7 +1114,7 @@ export async function getAllData() {
  */
 export function getTrainerCaseSolvesFromChunk(chunk, trainerId) {
     const normalizedTrainerId = String(trainerId ?? '').trim().toLowerCase();
-    if (!['oll', 'pll', 'cmll', 'zbll'].includes(normalizedTrainerId)) return [];
+    if (!isTrainerId(normalizedTrainerId)) return [];
 
     const matchingSolves = (Array.isArray(chunk?.solves) ? chunk.solves : [])
         .filter((solve) => solve?.trainerCase?.trainerId === normalizedTrainerId);
@@ -1122,7 +1123,7 @@ export function getTrainerCaseSolvesFromChunk(chunk, trainerId) {
 
 export async function getTrainerCaseSolves(trainerId) {
     const normalizedTrainerId = String(trainerId ?? '').trim().toLowerCase();
-    if (!['oll', 'pll', 'cmll', 'zbll'].includes(normalizedTrainerId)) return [];
+    if (!isTrainerId(normalizedTrainerId)) return [];
 
     const db = await openDB();
     const tx = db.transaction('solveChunks', 'readonly');

@@ -1,6 +1,6 @@
-import { settings } from './settings.js?v=2026121203';
-import { SCRAMBLE_TYPE_OPTIONS } from './scramble.js?v=2026121203';
-import { sessionManager } from './session.js?v=2026121203';
+import { settings } from './settings.js';
+import { SCRAMBLE_TYPE_OPTIONS } from './scramble.js';
+import { sessionManager } from './session.js';
 import {
     computeDailyStreakState,
     dailyStreakStore,
@@ -8,8 +8,8 @@ import {
     normalizeDailyStreakGoal,
     shiftDayKey,
     toDayKey,
-} from './streaks.js?v=2026121203';
-import { formatReadableDate, formatTime, getEffectiveTime } from './utils.js?v=2026121203';
+} from './streaks.js';
+import { formatReadableDate, formatTime, getEffectiveTime } from './utils.js';
 
 const WEEK_COUNT = 53;
 const DAYS_PER_WEEK = 7;

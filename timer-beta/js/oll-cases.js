@@ -1,4 +1,4 @@
-import { pickTrainerCaseId } from './trainer-case-picker.js?v=2026121203';
+import { pickTrainerCaseId, sanitizeTrainerCaseSelection, OLL_CASE_IDS } from '../src/domain/trainers.ts';
 
 /**
  * OLL case catalogue generated from OLL_algorithms_deduplicated.xlsx.
@@ -352,18 +352,8 @@ function createOllCase(number, category, setup, algorithms) {
 
 export const OLL_CASES = Object.freeze(RAW_OLL_CASES.map((ollCase) => createOllCase(...ollCase)));
 
-export const OLL_CASE_IDS = Object.freeze(OLL_CASES.map(({ id }) => id));
-const OLL_CASE_ID_SET = new Set(OLL_CASE_IDS);
-
-export function sanitizeOllCaseSelection(value) {
-    if (!Array.isArray(value)) return [...OLL_CASE_IDS];
-
-    const selected = [...new Set(value
-        .map((id) => String(id ?? '').trim())
-        .filter((id) => OLL_CASE_ID_SET.has(id)))];
-
-    return selected.length > 0 ? selected : [...OLL_CASE_IDS];
-}
+export { OLL_CASE_IDS };
+export const sanitizeOllCaseSelection = (value) => sanitizeTrainerCaseSelection('oll', value);
 
 export function getOllCase(caseId) {
     const normalizedId = String(caseId ?? '').trim();

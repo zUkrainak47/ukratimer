@@ -22,7 +22,7 @@
   <!-- <meta name="battle-server-url" content="http://localhost:8081/battle"> -->
   <title>UkraTimer</title>
 
-  <link rel="manifest" href="manifest.webmanifest?v=2026121203">
+  <link rel="manifest" href="/timer-beta/manifest.webmanifest">
   <link rel="apple-touch-icon" href="resources/pwa-icon-180.png">
 
   <!-- Fonts (only critical above-the-fold Latin subsets; unversioned to match fonts.css and SW cache) -->
@@ -31,16 +31,17 @@
   <link rel="preload"
     href="resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2"
     as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="css/fonts.css?v=2026121203">
+  <link rel="stylesheet" href="css/fonts.css">
 
   <!-- Favicon -->
   <link rel="icon" href="resources/pwa-icon.svg" type="image/svg+xml">
 
   <!-- Early cold-boot scramble worker kick: starts generating first WCA scramble in parallel with CSS/JS -->
   <script>
+    window.__ukraWorkerUrl = 'js/scramblers/scramble-worker.js';
     (() => {
       if (typeof Worker !== 'function') return;
-      const workerTypes = new Set(['333','222','444','555','666','777','pyram','minx','skewb','sq1','clock','fto','cmll','zbll','lsll']);
+      const workerTypes = new Set(__WORKER_TYPES__);
       let type = '333';
       let hasCached = false;
       try {
@@ -64,7 +65,7 @@
       } catch (_e) {}
       if (!hasCached && workerTypes.has(type)) {
         try {
-          const worker = new Worker('js/scramblers/scramble-worker.js?v=2026121203');
+          const worker = new Worker(window.__ukraWorkerUrl);
           const clearFailedBootWorker = () => {
             try { worker.terminate(); } catch (_e) {}
             if (window.__ukraScrambleWorker === worker) {
@@ -81,9 +82,6 @@
     })();
   </script>
 
-  <!-- Critical entry module preload -->
-  <link rel="modulepreload" href="js/app.js?v=2026121203">
-
   <!-- Keep inactive overlays hidden during initial rendering -->
   <style>
     .modal-overlay:not(.active),
@@ -97,17 +95,17 @@
   </style>
 
   <!-- Styles -->
-  <link rel="stylesheet" href="css/variables.css?v=2026121203">
-  <link rel="stylesheet" href="css/base.css?v=2026121203">
-  <link rel="stylesheet" href="css/layout.css?v=2026121203">
-  <link rel="stylesheet" href="css/scramble.css?v=2026121203">
-  <link rel="stylesheet" href="css/timer.css?v=2026121203">
-  <link rel="stylesheet" href="css/stats.css?v=2026121203">
-  <link rel="stylesheet" href="css/cube.css?v=2026121203">
-  <link rel="stylesheet" href="css/graph.css?v=2026121203">
-  <link rel="stylesheet" href="css/modal.css?v=2026121203">
-  <link rel="stylesheet" href="css/battle.css?v=2026121203">
-  <link rel="stylesheet" href="css/settings.css?v=2026121203">
+  <link rel="stylesheet" href="css/variables.css">
+  <link rel="stylesheet" href="css/base.css">
+  <link rel="stylesheet" href="css/layout.css">
+  <link rel="stylesheet" href="css/scramble.css">
+  <link rel="stylesheet" href="css/timer.css">
+  <link rel="stylesheet" href="css/stats.css">
+  <link rel="stylesheet" href="css/cube.css">
+  <link rel="stylesheet" href="css/graph.css">
+  <link rel="stylesheet" href="css/modal.css">
+  <link rel="stylesheet" href="css/battle.css">
+  <link rel="stylesheet" href="css/settings.css">
 </head>
 
 <body>
@@ -1248,82 +1246,7 @@
     </div>
   </div>
 
-  <div id="trainer-cases-overlay" class="modal-overlay" aria-hidden="true">
-    <div class="modal-box trainer-cases-modal-box" role="dialog" aria-modal="true" aria-labelledby="trainer-cases-title">
-      <div class="modal-header">
-        <div>
-          <h2 id="trainer-cases-title">Trainer Cases</h2>
-          <span id="trainer-cases-count" class="trainer-cases-count"></span>
-        </div>
-        <button id="trainer-cases-close" class="modal-close" type="button" aria-label="Close case selection">✕</button>
-      </div>
-      <div class="modal-body trainer-cases-modal-body">
-        <p id="trainer-cases-summary" class="trainer-cases-summary"></p>
-        <label id="trainer-family-filter" class="trainer-family-filter" hidden>
-          Case family
-          <select id="trainer-family-select" aria-label="Case family"></select>
-        </label>
-        <div class="trainer-cases-tabs" role="tablist" aria-label="Trainer sections">
-          <button id="trainer-cases-tab-cases" class="trainer-cases-tab active" type="button" role="tab"
-            aria-selected="true" aria-controls="trainer-cases-panel-cases">Cases</button>
-          <button id="trainer-cases-tab-stats" class="trainer-cases-tab" type="button" role="tab"
-            aria-selected="false" aria-controls="trainer-cases-panel-stats" tabindex="-1">Stats</button>
-        </div>
-
-        <div id="trainer-cases-panel-cases" class="trainer-cases-tab-panel active" role="tabpanel"
-          aria-labelledby="trainer-cases-tab-cases">
-          <div id="trainer-cases-grid" class="trainer-cases-grid"></div>
-          <p id="trainer-cases-selection-hint" class="trainer-cases-selection-hint" role="status" aria-live="polite"></p>
-          <div class="trainer-cases-actions" aria-label="Case selection actions">
-            <div class="trainer-cases-bulk-actions">
-              <button id="trainer-cases-select-all" class="btn settings-action-btn" type="button">Select all</button>
-              <button id="trainer-cases-select-none" class="btn settings-action-btn" type="button">Select none</button>
-              <button id="trainer-cases-invert" class="btn settings-action-btn" type="button">Invert</button>
-            </div>
-            <div class="trainer-cases-confirm-actions">
-              <button id="trainer-cases-cancel" class="btn settings-action-btn" type="button">Cancel</button>
-              <button id="trainer-cases-save" class="btn btn-primary" type="button">Save cases</button>
-            </div>
-          </div>
-        </div>
-
-        <div id="trainer-cases-panel-stats" class="trainer-cases-tab-panel trainer-stats-panel" role="tabpanel"
-          aria-labelledby="trainer-cases-tab-stats" hidden>
-          <div class="trainer-stats-toolbar">
-            <div class="trainer-stats-scope" role="group" aria-label="Statistics scope">
-              <button id="trainer-stats-scope-session" class="trainer-stats-scope-btn active" type="button"
-                aria-pressed="true">This session</button>
-              <button id="trainer-stats-scope-all" class="trainer-stats-scope-btn" type="button"
-                aria-pressed="false">All sessions</button>
-            </div>
-          </div>
-          <p id="trainer-stats-status" class="trainer-stats-status" role="status" aria-live="polite"></p>
-          <div id="trainer-stats-overview" class="trainer-stats-overview">
-            <div id="trainer-stats-grid" class="trainer-stats-grid"></div>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <div id="trainer-stats-detail-layer" class="modal-secondary-layer trainer-stats-detail-layer" aria-hidden="true"
-      hidden>
-      <div class="modal-box modal-secondary-box trainer-stats-detail-modal-box" role="dialog" aria-modal="true"
-        aria-labelledby="trainer-stats-detail-title">
-        <div class="modal-header">
-          <h2 id="trainer-stats-detail-title"></h2>
-          <button id="trainer-stats-detail-close" class="modal-close" type="button"
-            aria-label="Close case statistics">✕</button>
-        </div>
-        <div class="trainer-stats-detail-heading">
-          <div id="trainer-stats-detail-preview" class="trainer-stats-detail-preview" aria-hidden="true"></div>
-          <p id="trainer-stats-detail-summary"></p>
-        </div>
-        <div id="trainer-stats-detail" class="modal-body trainer-stats-detail">
-          <div id="trainer-stats-times" class="trainer-stats-times"></div>
-        </div>
-      </div>
-    </div>
-  </div>
+  <div id="trainer-host" style="display: contents"></div>
 
   <!-- ─── Settings Overlay ─── -->
   <div id="settings-overlay" class="settings-overlay">
@@ -2060,7 +1983,7 @@
   </script>
 
   <!-- App Script -->
-  <script type="module" src="js/app.js?v=2026121203" fetchpriority="high"></script>
+  <script type="module" src="js/app.js" fetchpriority="high"></script>
 </body>
 
 </html>

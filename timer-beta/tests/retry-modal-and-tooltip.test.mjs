@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
-import { inferScrambleType } from '../js/scramble-type.mjs';
+import { inferScrambleType } from '../src/domain/scrambles.ts';
 
 const modal = fs.readFileSync(new URL('../js/modal.js', import.meta.url), 'utf8');
 const app = fs.readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');

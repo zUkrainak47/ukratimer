@@ -1,6 +1,6 @@
-import { load, registerBeforeDataExportHook, save } from './storage-kv.js?v=2026121203';
-import { normalizeTimeEntryMode, TIME_ENTRY_MODE_TIMER, TIME_ENTRY_MODE_TYPING } from './time-entry.js?v=2026121203';
-import { EventEmitter, normalizePhaseCount } from './utils.js?v=2026121203';
+import { load, registerBeforeDataExportHook, save } from './storage-kv.js';
+import { normalizeTimeEntryMode, TIME_ENTRY_MODE_TIMER, TIME_ENTRY_MODE_TYPING } from './time-entry.js';
+import { EventEmitter, normalizePhaseCount } from './utils.js';
 import {
     SETTING_SCOPE_GLOBAL,
     SETTING_SCOPE_SESSION,
@@ -10,7 +10,7 @@ import {
     getSessionScopedSettingKeys,
     isDefaultSessionScopedSetting,
     normalizeSettingScopes,
-} from './setting-scopes.js?v=2026121203';
+} from '../src/domain/settings.ts';
 
 export {
     SETTING_SCOPE_GLOBAL,

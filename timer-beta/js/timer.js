@@ -1,6 +1,6 @@
-import { isInspectionTimeCountingDown, isInspectionTimeEnabled, settings } from './settings.js?v=2026121203';
-import { isHardwareTimeEntryMode, TIME_ENTRY_MODE_TIMER, TIME_ENTRY_MODE_TYPING } from './time-entry.js?v=2026121203';
-import { EventEmitter, formatTime, normalizePhaseCount, truncateTimeDisplay } from './utils.js?v=2026121203';
+import { isInspectionTimeCountingDown, isInspectionTimeEnabled, settings } from './settings.js';
+import { isHardwareTimeEntryMode, TIME_ENTRY_MODE_TIMER, TIME_ENTRY_MODE_TYPING } from './time-entry.js';
+import { EventEmitter, formatTime, normalizePhaseCount, truncateTimeDisplay } from './utils.js';
 
 const State = {
     IDLE: 'idle',

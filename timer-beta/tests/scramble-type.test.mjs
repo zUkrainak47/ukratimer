@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { inferScrambleType } from '../js/scramble-type.mjs';
-import { normalizeSolveScrambleType } from '../js/scramble-type.mjs';
+import { inferScrambleType } from '../src/domain/scrambles.ts';
+import { normalizeSolveScrambleType } from '../src/domain/scrambles.ts';
 
 const repeat = (moves, count) => Array.from({ length: count }, (_, i) => moves[i % moves.length]).join(' ');
 

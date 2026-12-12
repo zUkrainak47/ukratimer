@@ -9,7 +9,7 @@ test('safe chunk-tail operations through SessionManager preserve regular-version
     const previous = globals.map((key) => globalThis[key]);
     globals.forEach((key) => { globalThis[key] = harness[key]; });
     try {
-        const beta = await import('../js/db.js?v=2026121203');
+        const beta = await import('../js/db.js');
         const regular = await import('../../js/db.js');
         const { sessionManager } = await import('../js/session.js');
         const makeSolves = (sessionId, count) => Array.from({ length: count }, (_, index) => ({

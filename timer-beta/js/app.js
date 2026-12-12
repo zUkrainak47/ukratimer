@@ -1,20 +1,22 @@
-import { createTrainerCaseSvg } from './trainer-case-svg.js?v=2026121203';
-import { timer, State as TimerState } from './timer.js?v=2026121203';
-import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, retrySolveScramble, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getTrainerCaseSelection, setTrainerCaseSelection, getOllCaseSelection, setOllCaseSelection, getPllCaseSelection, setPllCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js?v=2026121203';
-import { OLL_CASE_IDS, PLL_CASE_IDS, CMLL_CASE_IDS, ZBLL_CASE_IDS, SCRAMBLE_TYPE_TRAINERS } from './trainer-case-ids.js?v=2026121203';
-import { sessionManager } from './session.js?v=2026121203';
-import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js?v=2026121203';
-import { buildRollingBestFlags, buildRollingStatSeries, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js?v=2026121203';
-import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatTimerDisplayTime, getEffectiveTime, getSolvePhaseSplits, normalizePhaseCount, formatDate, formatReadableDate, formatDateTime, parseCustomStatsFilter, parseTimeInputToMs, truncateTimeDisplay } from './utils.js?v=2026121203';
-import { initModal, showSolveDetail, showAverageDetail, showTextDetail, closeModal, closeMoveSessionMenus, customConfirm, customConfirmChoice, customPrompt, getModalSelectionContext, setModalStatNavigator, setModalCloseHandler, setModalRetryHandler, setModalStatButtons, armModalGhostClickGuard } from './modal.js?v=2026121203';
-import { applyFtoScramble, applyMegaminxScramble, applyPyraminxScramble, applyScramble, applySquare1Scramble, applySkewbScramble, applyClockScramble, clearCubeDisplay, drawFtoHalfPreview, drawMegaminxFacePreview, drawSquare1, drawClock, initCubeDisplay, updateCubeDisplay, updateFtoDisplay, updateMegaminxDisplay, updatePyraminxDisplay, updateSquare1Display, updateSkewbDisplay, updateClockDisplay } from './cube-display.js?v=2026121203';
-import { initGraph, updateGraph, updateGraphData, setLineVisibility, getLineVisibility, applyAction, graphEvents, getGraphLineDefinitions, setGraphViewMode } from './graph.js?v=2026121203';
-import { load, save } from './storage-kv.js?v=2026121203';
-import { connectGoogleDrive, consumeAuthSession, exportBackupToGoogleDrive, getGoogleDriveBackupInfo, hasGoogleDriveSession, importBackupFromGoogleDrive, isGoogleDriveSyncConfigured, restoreGoogleDriveSession, signOutOfGoogleDrive } from './google-drive-sync.js?v=2026121203';
-import { dailyStreakStore, normalizeDailyStreakGoal } from './streaks.js?v=2026121203';
-import { isHardwareTimeEntryMode, isTypingTimeEntryMode, normalizeTimeEntryMode, TIME_ENTRY_MODE_BLUETOOTH, TIME_ENTRY_MODE_STACKMAT, TIME_ENTRY_MODE_TIMER } from './time-entry.js?v=2026121203';
-import { battleManager } from './battle.js?v=2026121203';
-import { CHANGELOG_ENTRIES, LATEST_CHANGELOG_ENTRY_ID } from './changelog.js?v=2026121203';
+import { registerServiceWorker } from '../src/app/updates.ts';
+import { createTrainerDialog } from '../src/features/trainers/dialog.ts';
+import { TYPE_PUZZLES, SUBSET_MENU_ORDER } from '../src/domain/scrambles.ts';
+import { timer, State as TimerState } from './timer.js';
+import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, retrySolveScramble, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getTrainerCaseSelection, setTrainerCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js';
+import { trainers as CASE_TRAINER_CONFIGS, SCRAMBLE_TYPE_TRAINERS } from '../src/domain/trainers.ts';
+import { sessionManager } from './session.js';
+import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js';
+import { buildRollingBestFlags, buildRollingStatSeries, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js';
+import { formatTime, formatSolveTime, formatSolveTimeWithSplits, formatTimerDisplayTime, getEffectiveTime, getSolvePhaseSplits, normalizePhaseCount, formatDate, formatReadableDate, formatDateTime, parseCustomStatsFilter, parseTimeInputToMs, truncateTimeDisplay } from './utils.js';
+import { initModal, showSolveDetail, showAverageDetail, showTextDetail, closeModal, closeMoveSessionMenus, customConfirm, customConfirmChoice, customPrompt, getModalSelectionContext, setModalStatNavigator, setModalCloseHandler, setModalRetryHandler, setModalStatButtons, armModalGhostClickGuard } from './modal.js';
+import { applyFtoScramble, applyMegaminxScramble, applyPyraminxScramble, applyScramble, applySquare1Scramble, applySkewbScramble, applyClockScramble, clearCubeDisplay, drawFtoHalfPreview, drawMegaminxFacePreview, drawSquare1, drawClock, initCubeDisplay, updateCubeDisplay, updateFtoDisplay, updateMegaminxDisplay, updatePyraminxDisplay, updateSquare1Display, updateSkewbDisplay, updateClockDisplay } from './cube-display.js';
+import { initGraph, updateGraph, updateGraphData, setLineVisibility, getLineVisibility, applyAction, graphEvents, getGraphLineDefinitions, setGraphViewMode } from './graph.js';
+import { load, save } from './storage-kv.js';
+import { connectGoogleDrive, consumeAuthSession, exportBackupToGoogleDrive, getGoogleDriveBackupInfo, hasGoogleDriveSession, importBackupFromGoogleDrive, isGoogleDriveSyncConfigured, restoreGoogleDriveSession, signOutOfGoogleDrive } from './google-drive-sync.js';
+import { dailyStreakStore, normalizeDailyStreakGoal } from './streaks.js';
+import { isHardwareTimeEntryMode, isTypingTimeEntryMode, normalizeTimeEntryMode, TIME_ENTRY_MODE_BLUETOOTH, TIME_ENTRY_MODE_STACKMAT, TIME_ENTRY_MODE_TIMER } from './time-entry.js';
+import { battleManager } from './battle.js';
+import { CHANGELOG_ENTRIES, LATEST_CHANGELOG_ENTRY_ID } from './changelog.js';
 
 const IMPORT_MODE_REWRITE = 'rewrite';
 const IMPORT_MODE_MERGE = 'merge';
@@ -35,45 +37,12 @@ const BluetoothTimerState = Object.freeze({
 let _storageModulePromise = null;
 function ensureStorageModule() {
     if (!_storageModulePromise) {
-        _storageModulePromise = import('./storage.js?v=2026121203').catch((error) => {
+        _storageModulePromise = import('./storage.js').catch((error) => {
             _storageModulePromise = null;
             throw error;
         });
     }
     return _storageModulePromise;
-}
-
-let _ollCasesModulePromise = null;
-let _pllCasesModulePromise = null;
-async function ensureTrainerCasesLoaded(trainerId) {
-    if (trainerId === 'oll') {
-        if (!_ollCasesModulePromise) {
-            _ollCasesModulePromise = import('./oll-cases.js?v=2026121203').catch((error) => {
-                _ollCasesModulePromise = null;
-                throw error;
-            });
-        }
-        const mod = await _ollCasesModulePromise;
-        CASE_TRAINER_CONFIGS.oll.cases = mod.OLL_CASES;
-        return mod.OLL_CASES;
-    }
-    if (trainerId === 'pll') {
-        if (!_pllCasesModulePromise) {
-            _pllCasesModulePromise = import('./pll-cases.js?v=2026121203').catch((error) => {
-                _pllCasesModulePromise = null;
-                throw error;
-            });
-        }
-        const mod = await _pllCasesModulePromise;
-        CASE_TRAINER_CONFIGS.pll.cases = mod.PLL_CASES;
-        return mod.PLL_CASES;
-    }
-    if (trainerId === 'cmll' || trainerId === 'zbll') {
-        const { WORKER_TRAINER_CASES } = await import('./worker-trainer-cases.js?v=2026121203');
-        CASE_TRAINER_CONFIGS[trainerId].cases = WORKER_TRAINER_CASES[trainerId];
-        return WORKER_TRAINER_CASES[trainerId];
-    }
-    return [];
 }
 
 let _stackmatInput = null;
@@ -86,7 +55,7 @@ let _bluetoothTimerWired = false;
 async function ensureStackmatInput() {
     if (!_stackmatInput) {
         if (!_stackmatInputPromise) {
-            _stackmatInputPromise = import('./hardware-stackmat.js?v=2026121203')
+            _stackmatInputPromise = import('./hardware-stackmat.js')
                 .then((mod) => {
                     _stackmatInput = mod.stackmatInput;
                     return _stackmatInput;
@@ -127,7 +96,7 @@ async function ensureStackmatInput() {
 async function ensureBluetoothTimerInput() {
     if (!_bluetoothTimerInput) {
         if (!_bluetoothTimerInputPromise) {
-            _bluetoothTimerInputPromise = import('./hardware-bluetooth-timer.js?v=2026121203')
+            _bluetoothTimerInputPromise = import('./hardware-bluetooth-timer.js')
                 .then((mod) => {
                     _bluetoothTimerInput = mod.bluetoothTimerInput;
                     return _bluetoothTimerInput;
@@ -195,7 +164,7 @@ let _dailyStreakModalInitOptions = null;
 async function ensureDistributionModule() {
     if (!_distributionModule) {
         if (!_distributionModulePromise) {
-            _distributionModulePromise = import('./distribution.js?v=2026121203')
+            _distributionModulePromise = import('./distribution.js')
                 .then((mod) => {
                     _distributionModule = mod;
                     return mod;
@@ -233,7 +202,7 @@ function refreshTimeDistributionTheme() {
 async function ensureDailyStreakModalModule() {
     if (!_dailyStreakModalModule) {
         if (!_dailyStreakModalPromise) {
-            _dailyStreakModalPromise = import('./daily-streak-modal.js?v=2026121203')
+            _dailyStreakModalPromise = import('./daily-streak-modal.js')
                 .then((mod) => {
                     _dailyStreakModalModule = mod;
                     return mod;
@@ -756,99 +725,7 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
     window.requestAnimationFrame(() => toast.classList.add('visible'));
 }
 
-const APP_BUILD_ID = '2026121203';
-
-function getServiceWorkerBuildId(worker) {
-    return new Promise((resolve) => {
-        const channel = new MessageChannel();
-        let settled = false;
-        const finish = (buildId = null) => {
-            if (settled) return;
-            settled = true;
-            window.clearTimeout(timeoutId);
-            channel.port1.close();
-            channel.port2.close();
-            resolve(buildId);
-        };
-        const timeoutId = window.setTimeout(() => finish(), 1500);
-        channel.port1.onmessage = ({ data }) => finish(typeof data?.buildId === 'string' ? data.buildId : null);
-        try {
-            worker.postMessage({ type: 'GET_BUILD_ID' }, [channel.port2]);
-        } catch (_error) {
-            finish();
-        }
-    });
-}
-
-async function registerServiceWorker() {
-    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
-    if (window.location?.protocol === 'file:') return;
-
-    try {
-        const serviceWorkerUrl = new URL('../sw.js?v=2026121203', import.meta.url);
-        const isOwnWorker = (worker) => Boolean(worker?.scriptURL)
-            && new URL(worker.scriptURL).pathname === serviceWorkerUrl.pathname;
-        const hadOwnController = isOwnWorker(navigator.serviceWorker.controller);
-        const registration = await navigator.serviceWorker.register(serviceWorkerUrl);
-        const watchedWorkers = new WeakSet();
-        const installedWorkers = new WeakSet();
-        const handleWorker = async (worker, { activate = false } = {}) => {
-            if (!isOwnWorker(worker)) return;
-            // scriptURL is not a build identity: an older registration can fetch
-            // new worker contents at its existing URL after a deployment.
-            const buildId = await getServiceWorkerBuildId(worker);
-            if (buildId === APP_BUILD_ID) {
-                if (activate && registration.waiting === worker) {
-                    worker.postMessage({ type: 'SKIP_WAITING' });
-                }
-                return;
-            }
-            if (buildId !== null || hadOwnController) {
-                showServiceWorkerUpdateToast(registration, worker);
-            }
-        };
-        const notify = (worker, options) => {
-            void handleWorker(worker, options).catch((error) => {
-                console.warn('Unable to activate service worker:', error);
-                if (hadOwnController) showServiceWorkerUpdateToast(registration, worker);
-            });
-        };
-        const watchInstallingWorker = (installing) => {
-            if (!installing || watchedWorkers.has(installing)) return;
-            watchedWorkers.add(installing);
-            const notifyIfInstalled = () => {
-                if (installing.state === 'installed' && !installedWorkers.has(installing)) {
-                    installedWorkers.add(installing);
-                    notify(installing, { activate: true });
-                }
-            };
-            if (installing.state === 'installed') {
-                notifyIfInstalled();
-                return;
-            }
-            installing.addEventListener('statechange', notifyIfInstalled);
-        };
-
-        if (registration.waiting) {
-            installedWorkers.add(registration.waiting);
-            notify(registration.waiting, { activate: true });
-        }
-
-        if (registration.installing) {
-            watchInstallingWorker(registration.installing);
-        }
-
-        navigator.serviceWorker.addEventListener('controllerchange', () => {
-            notify(navigator.serviceWorker.controller);
-        });
-
-        registration.addEventListener('updatefound', () => {
-            watchInstallingWorker(registration.installing);
-        });
-    } catch (error) {
-        console.warn('Service worker registration failed:', error);
-    }
-}
+const APP_BUILD_ID = document.querySelector('meta[name=ukra-build]')?.content;
 
 // ──── Solves table virtualization state ────
 const TABLE_ROW_HEIGHT = 30; // px per row, matches CSS
@@ -1856,23 +1733,7 @@ let shortcutsOverlayEl = null;
 let themeCustomizationOverlayEl = null;
 let scramblePreviewOverlayEl = null;
 let changelogOverlayEl = null;
-let trainerCasesOverlayEl = null;
-let trainerStatsDetailLayerEl = null;
-let activeCaseTrainerId = 'oll';
-let trainerCasesReturnFocusEl = null;
-let trainerStatsDetailReturnFocusEl = null;
-let trainerCasesActiveTab = 'cases';
-let trainerStatsScope = 'session';
-let trainerStatsSelectedCaseId = null;
-let trainerStatsRenderRequestId = 0;
-let trainerStatsEntriesContext = null;
-let trainerCasesInitialSelection = [];
-let trainerCasesDraft = new Set();
-let trainerCasesFamilyFilter = '';
-const trainerCasesFamilyFilters = new Map();
-const trainerPreviewObservers = new Map();
-let trainerCasesSelectionInitialized = false;
-let trainerCasesCloseConfirmationPending = false;
+let trainerDialog;
 let scramblePreviewModalCanvas = null;
 let scramblePreviewModalSizeFrame = 0;
 let scramblePreviewThemeRefreshTimeout = 0;
@@ -1983,7 +1844,7 @@ const STANDARD_CUBE_PREVIEW_SIZES = new Map([
     ['666', 6],
     ['777', 7],
 ]);
-const YELLOW_TOP_PREVIEW_TYPES = new Set(['ll', 'pll', 'zbll', 'lsll', 'cmll']);
+const YELLOW_TOP_PREVIEW_TYPES = new Set([...Object.keys(SCRAMBLE_TYPE_TRAINERS), 'lsll']);
 const CUBE_PREVIEW_SCRAMBLE_TYPES = new Set([
     ...STANDARD_CUBE_PREVIEW_SIZES.keys(),
     ...YELLOW_TOP_PREVIEW_TYPES,
@@ -2120,16 +1981,7 @@ function handlePopState(event) {
         return;
     }
 
-    if (isTrainerStatsDetailModalOpen()) {
-        closeTrainerStatsDetailModal();
-        if (!adoptHistoryInterceptionState()) pushHistoryState();
-        return;
-    }
-
-    if (isTrainerCasesModalOpen()) {
-        void requestCloseTrainerCasesModal({ isPopState: true });
-        return;
-    }
+    if (trainerDialog?.back()) return;
 
     if (settingsOverlayEl?.classList.contains('active')) {
         closeSettingsPanel({ isPopState: true });
@@ -6421,869 +6273,43 @@ function initScramblePreviewModal() {
     syncPreviewButtonFace();
 }
 
-const CASE_TRAINER_CONFIGS = Object.freeze({
-    oll: {
-        label: 'OLL',
-        scrambleType: 'll',
-        greyNonYellow: true,
-        groupByCategory: true,
-        hideCaseNames: true,
-        cases: [],
-        caseIds: OLL_CASE_IDS,
-        getSelection: getOllCaseSelection,
-        setSelection: setOllCaseSelection,
-    },
-    pll: {
-        label: 'PLL',
-        scrambleType: 'pll',
-        greyNonYellow: false,
-        groupByCategory: false,
-        hideCaseNames: false,
-        cases: [],
-        caseIds: PLL_CASE_IDS,
-        getSelection: getPllCaseSelection,
-        setSelection: setPllCaseSelection,
-    },
-    cmll: {
-        label: 'CMLL', scrambleType: 'cmll', greyNonYellow: false,
-        groupByCategory: true, hideCaseNames: false,
-        cases: [], caseIds: CMLL_CASE_IDS,
-        getSelection: () => getTrainerCaseSelection('cmll'),
-        setSelection: (ids) => setTrainerCaseSelection('cmll', ids),
-    },
-    zbll: {
-        label: 'ZBLL', scrambleType: 'zbll', greyNonYellow: false,
-        groupByCategory: true, hideCaseNames: false, filterByFamily: true,
-        cases: [], caseIds: ZBLL_CASE_IDS,
-        getSelection: () => getTrainerCaseSelection('zbll'),
-        setSelection: (ids) => setTrainerCaseSelection('zbll', ids),
-    },
-});
-
-const TRAINER_CASE_GROUP_ORDER = Object.freeze([
-    'P Shapes',
-    'T Shapes',
-    'Line Shapes',
-    'Square Shapes',
-    'Fish Shapes',
-    'C Shapes',
-    'Knight Move Shapes',
-    'W Shapes',
-    'Awkward Shapes',
-    'All Corners Oriented',
-    'L Shapes',
-    'Lightning Shapes',
-    'OCLL',
-    'Dot Cases',
-]);
-
-function getTrainerCaseStatsSummary(entries) {
-    const finiteTimes = entries
-        .map(({ solve }) => getEffectiveTime(solve))
-        .filter(Number.isFinite);
-    const mean = finiteTimes.length > 0
-        ? finiteTimes.reduce((sum, time) => sum + time, 0) / finiteTimes.length
-        : null;
-    const best = finiteTimes.length > 0
-        ? finiteTimes.reduce((currentBest, time) => Math.min(currentBest, time), Infinity)
-        : null;
-    return {
-        attempts: entries.length,
-        mean,
-        best,
-    };
-}
-
-function formatTrainerStatValue(value) {
-    return Number.isFinite(value) ? formatTime(value) : '—';
-}
-
-function createTrainerCasePreview(trainerCase, className, config = getActiveCaseTrainerConfig()) {
-    const size = className === 'trainer-stat-preview' ? 62 : className === 'trainer-stats-detail-diagram' ? 86 : 108;
-    const preview = createTrainerCaseSvg(trainerCase, document, { size, greyNonYellow: config.greyNonYellow });
-    preview.classList.add(className);
-    preview.dataset.caseId = trainerCase.id;
-    preview.setAttribute('aria-hidden', 'true');
-    return preview;
-}
-
-function getVisibleTrainerCases(config) {
-    return config.filterByFamily && trainerCasesFamilyFilter
-        ? config.cases.filter((entry) => entry.family === trainerCasesFamilyFilter)
-        : config.cases;
-}
-
-// Keep checkboxes and keyboard navigation available throughout the full ZBLL
-// list. Only create the more expensive SVGs as their rows approach the viewport.
-function createGridPreviewRenderer(config, root, className) {
-    trainerPreviewObservers.get(root)?.disconnect();
-    trainerPreviewObservers.delete(root);
-    const render = (entry) => createTrainerCasePreview(entry, className, config);
-    if (!config.filterByFamily || trainerCasesFamilyFilter || typeof IntersectionObserver !== 'function') return render;
-
-    const pending = new WeakMap();
-    const observer = new IntersectionObserver((entries) => {
-        for (const { target, isIntersecting } of entries) {
-            if (!isIntersecting || !pending.has(target)) continue;
-            observer.unobserve(target);
-            target.replaceWith(render(pending.get(target)));
-            pending.delete(target);
-        }
-    }, { root, rootMargin: '600px 0px' });
-    trainerPreviewObservers.set(root, observer);
-    let count = 0;
-    return (entry) => {
-        if (++count <= 36) return render(entry);
-        const placeholder = document.createElement('span');
-        placeholder.className = className;
-        placeholder.setAttribute('aria-hidden', 'true');
-        pending.set(placeholder, entry);
-        observer.observe(placeholder);
-        return placeholder;
-    };
-}
-
-function renderTrainerStatsGrid(config, entriesByCase) {
-    const gridEl = getEl('trainer-stats-grid');
-    if (!gridEl) return;
-
-    const previewFor = createGridPreviewRenderer(config, getEl('trainer-stats-overview'), 'trainer-stat-preview');
-    const fragment = document.createDocumentFragment();
-    let totalAttempts = 0;
-    getVisibleTrainerCases(config).forEach((trainerCase) => {
-        const entries = entriesByCase.get(trainerCase.id) || [];
-        totalAttempts += entries.length;
-        const summary = getTrainerCaseStatsSummary(entries);
-        const card = document.createElement('button');
-        card.type = 'button';
-        card.className = 'trainer-stat-card';
-        card.classList.toggle('has-solves', summary.attempts > 0);
-        card.dataset.caseId = trainerCase.id;
-        const preview = previewFor(trainerCase);
-
-        const info = document.createElement('span');
-        info.className = 'trainer-stat-info';
-
-        const name = document.createElement('span');
-        name.className = 'trainer-stat-name';
-        name.textContent = trainerCase.gridLabel ?? trainerCase.name;
-
-        const attempts = document.createElement('span');
-        attempts.className = 'trainer-stat-attempts';
-        attempts.textContent = `${summary.attempts} solve${summary.attempts === 1 ? '' : 's'}`;
-
-        const mean = document.createElement('span');
-        mean.className = 'trainer-stat-metric';
-        mean.innerHTML = `mean <strong>${formatTrainerStatValue(summary.mean)}</strong>`;
-
-        const best = document.createElement('span');
-        best.className = 'trainer-stat-metric';
-        best.innerHTML = `best <strong>${formatTrainerStatValue(summary.best)}</strong>`;
-
-        info.append(name, attempts, mean, best);
-        card.append(preview, info);
-        fragment.appendChild(card);
-    });
-    gridEl.replaceChildren(fragment);
-    const statusEl = getEl('trainer-stats-status');
-    if (statusEl) statusEl.textContent = `${totalAttempts} included solve${totalAttempts === 1 ? '' : 's'}.`;
-    window.requestAnimationFrame(syncTrainerCasesScrollbarWidth);
-}
-
-function syncTrainerStatsControls() {
-    ['session', 'all'].forEach((scope) => {
-        const button = getEl(`trainer-stats-scope-${scope}`);
-        const active = trainerStatsScope === scope;
-        button?.classList.toggle('active', active);
-        button?.setAttribute('aria-pressed', String(active));
-    });
-}
-
-async function collectTrainerStatsEntries(config, { scope, trainerId, sessionId = null }) {
-    const caseIdSet = new Set(config.caseIds);
-    const entriesByCase = new Map(config.caseIds.map((caseId) => [caseId, []]));
-    const solveEntries = scope === 'all'
-        ? (await sessionManager.getTrainerCaseSolvesSnapshot(trainerId)).map((solve) => ({
-            solve,
-            sessionId: solve.sessionId,
-        }))
-        : ((await sessionManager.ensureSessionSolvesLoaded(sessionId))?.solves || [])
-            .map((solve, solveIndex) => ({
-                solve,
-                solveIndex,
-                sessionId: solve.sessionId,
-            }));
-
-    solveEntries.forEach(({ solve, solveIndex, sessionId }) => {
-        const metadata = solve?.trainerCase;
-        if (metadata?.trainerId !== trainerId) return;
-        const caseId = String(metadata.caseId ?? '').trim().toLowerCase();
-        if (!caseIdSet.has(caseId)) return;
-        entriesByCase.get(caseId).push({
-            solve,
-            solveIndex,
-            sessionId,
-        });
-    });
-
-    return entriesByCase;
-}
-
-function closeTrainerStatsDetailModal({ restoreFocus = true } = {}) {
-    trainerStatsSelectedCaseId = null;
-    trainerCasesOverlayEl?.classList.remove('secondary-active');
-    if (trainerStatsDetailLayerEl) {
-        trainerStatsDetailLayerEl.hidden = true;
-        trainerStatsDetailLayerEl.setAttribute('aria-hidden', 'true');
-    }
-    const returnFocusEl = trainerStatsDetailReturnFocusEl;
-    trainerStatsDetailReturnFocusEl = null;
-    window.requestAnimationFrame(syncTrainerCasesScrollbarWidth);
-    if (restoreFocus && returnFocusEl?.isConnected) {
-        window.requestAnimationFrame(() => {
-            if (!returnFocusEl.isConnected || !isTrainerCasesModalOpen()
-                || trainerCasesActiveTab !== 'stats' || isTrainerStatsDetailModalOpen()) return;
-            // Opening a solve rebuilds the overview, so its card can be offscreen.
-            returnFocusEl.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-            returnFocusEl.focus({ preventScroll: true });
-        });
-    }
-}
-
-function renderTrainerStatsDetail(caseId, entriesByCase, returnFocusEl = null) {
-    const config = getActiveCaseTrainerConfig();
-    const trainerCase = config.cases.find((entry) => entry.id === caseId);
-    if (!trainerCase) {
-        closeTrainerStatsDetailModal();
-        return;
-    }
-
-    trainerStatsSelectedCaseId = caseId;
-    if (returnFocusEl instanceof HTMLElement) trainerStatsDetailReturnFocusEl = returnFocusEl;
-    const entries = [...(entriesByCase.get(caseId) || [])]
-        .sort((left, right) => (right.solve.timestamp || 0) - (left.solve.timestamp || 0));
-    const summary = getTrainerCaseStatsSummary(entries);
-    const titleEl = getEl('trainer-stats-detail-title');
-    const summaryEl = getEl('trainer-stats-detail-summary');
-    const previewEl = getEl('trainer-stats-detail-preview');
-    const timesEl = getEl('trainer-stats-times');
-    previewEl?.replaceChildren(createTrainerCasePreview(trainerCase, 'trainer-stats-detail-diagram', config));
-    if (titleEl) titleEl.textContent = `${trainerCase.name} Stats`;
-    if (summaryEl) {
-        summaryEl.textContent = `${summary.attempts} attempt${summary.attempts === 1 ? '' : 's'} · mean ${formatTrainerStatValue(summary.mean)} · best ${formatTrainerStatValue(summary.best)}`;
-    }
-    trainerCasesOverlayEl?.classList.add('secondary-active');
-    if (trainerStatsDetailLayerEl) {
-        trainerStatsDetailLayerEl.hidden = false;
-        trainerStatsDetailLayerEl.setAttribute('aria-hidden', 'false');
-    }
-    window.requestAnimationFrame(() => {
-        getEl('trainer-stats-detail-close')?.focus({ preventScroll: true });
-    });
-    if (!timesEl) return;
-
-    if (entries.length === 0) {
-        const emptyEl = document.createElement('p');
-        emptyEl.className = 'trainer-stats-empty';
-        emptyEl.textContent = 'No recorded solves for this case yet.';
-        timesEl.replaceChildren(emptyEl);
-        return;
-    }
-
-    const fragment = document.createDocumentFragment();
-    entries.forEach(({ solve, sessionId }) => {
-        const button = document.createElement('button');
-        button.type = 'button';
-        button.className = 'trainer-stat-time';
-        button.dataset.solveId = solve.id;
-        button.dataset.sessionId = sessionId;
-
-        const timeEl = document.createElement('span');
-        timeEl.className = 'trainer-stat-time-value';
-        timeEl.textContent = formatSolveTime(solve);
-
-        button.appendChild(timeEl);
-        fragment.appendChild(button);
-    });
-    timesEl.replaceChildren(fragment);
-}
-
-async function renderTrainerStats() {
-    const config = getActiveCaseTrainerConfig();
-    const trainerId = activeCaseTrainerId;
-    const scope = trainerStatsScope;
-    const sessionId = scope === 'session' ? sessionManager.getActiveSessionId() : null;
-    const gridEl = getEl('trainer-stats-grid');
-    const statusEl = getEl('trainer-stats-status');
-    if (!gridEl) return;
-
-    const requestId = ++trainerStatsRenderRequestId;
-    trainerStatsEntriesContext = null;
-    gridEl.setAttribute('aria-busy', 'true');
-    gridEl.replaceChildren();
-    trainerPreviewObservers.get(getEl('trainer-stats-overview'))?.disconnect();
-    syncTrainerStatsControls();
-    if (statusEl) statusEl.textContent = scope === 'all' ? 'Loading all sessions…' : 'Loading session…';
-
-    let entriesByCase;
-    try {
-        entriesByCase = await collectTrainerStatsEntries(config, { scope, trainerId, sessionId });
-    } catch (error) {
-        if (requestId === trainerStatsRenderRequestId
-            && activeCaseTrainerId === trainerId
-            && trainerStatsScope === scope) {
-            if (scope === 'session' && sessionManager.getActiveSessionId() !== sessionId) {
-                void renderTrainerStats();
-                return;
-            }
-            gridEl.setAttribute('aria-busy', 'false');
-            if (statusEl) statusEl.textContent = 'Could not load trainer stats.';
-        }
-        console.error('Failed to load trainer stats:', error);
-        return;
-    }
-    if (requestId !== trainerStatsRenderRequestId
-        || activeCaseTrainerId !== trainerId
-        || trainerStatsScope !== scope) return;
-    if (scope === 'session' && sessionManager.getActiveSessionId() !== sessionId) {
-        void renderTrainerStats();
-        return;
-    }
-
-    trainerStatsEntriesContext = { trainerId, scope, sessionId, entriesByCase };
-    gridEl.setAttribute('aria-busy', 'false');
-
-    renderTrainerStatsGrid(config, entriesByCase);
-
-    if (trainerStatsSelectedCaseId) {
-        const selectedCard = gridEl.querySelector(`.trainer-stat-card[data-case-id="${trainerStatsSelectedCaseId}"]`);
-        renderTrainerStatsDetail(trainerStatsSelectedCaseId, entriesByCase, selectedCard);
-    } else {
-        closeTrainerStatsDetailModal({ restoreFocus: false });
-    }
-}
-
-function setTrainerCasesActiveTab(tabId) {
-    trainerCasesActiveTab = tabId === 'stats' ? 'stats' : 'cases';
-    ['cases', 'stats'].forEach((tab) => {
-        const active = tab === trainerCasesActiveTab;
-        const button = getEl(`trainer-cases-tab-${tab}`);
-        const panel = getEl(`trainer-cases-panel-${tab}`);
-        button?.classList.toggle('active', active);
-        button?.setAttribute('aria-selected', String(active));
-        if (button) button.tabIndex = active ? 0 : -1;
-        panel?.classList.toggle('active', active);
-        if (panel) panel.hidden = !active;
-    });
-
-    const config = getActiveCaseTrainerConfig();
-    const summaryEl = getEl('trainer-cases-summary');
-    if (summaryEl) {
-        summaryEl.textContent = trainerCasesActiveTab === 'stats'
-            ? `Review performance for each ${config.label} case.`
-            : `Choose the cases that can appear when ${config.label} is selected.`;
-    }
-
-    if (trainerCasesActiveTab === 'stats') {
-        void renderTrainerStats();
-    } else {
-        trainerStatsRenderRequestId += 1;
-        trainerStatsEntriesContext = null;
-        getEl('trainer-stats-grid')?.setAttribute('aria-busy', 'false');
-        if (!trainerCasesSelectionInitialized) {
-            renderTrainerCaseGrid();
-        }
-        window.requestAnimationFrame(syncTrainerCasesScrollbarWidth);
-    }
-}
-
-function getActiveCaseTrainerConfig() {
-    return CASE_TRAINER_CONFIGS[activeCaseTrainerId] || CASE_TRAINER_CONFIGS.oll;
-}
-
-function isTrainerCasesModalOpen() {
-    return trainerCasesOverlayEl?.classList.contains('active') === true;
-}
-
-function isTrainerStatsDetailModalOpen() {
-    return isTrainerCasesModalOpen()
-        && trainerStatsDetailLayerEl != null
-        && !trainerStatsDetailLayerEl.hidden;
-}
-
-function getTrainerCasesModalDraftSelection() {
-    return getActiveCaseTrainerConfig().caseIds.filter((id) => trainerCasesDraft.has(id));
-}
-
-function isTrainerCasesSelectionDirty() {
-    return trainerCasesDraft.size !== trainerCasesInitialSelection.length
-        || trainerCasesInitialSelection.some((id) => !trainerCasesDraft.has(id));
-}
-
-function syncTrainerCaseGroupToggles() {
-    document.querySelectorAll('#trainer-cases-grid .trainer-case-group').forEach((groupEl) => {
-        const inputs = Array.from(groupEl.querySelectorAll('input[data-case-id]'));
-        const selectedCount = inputs.filter((input) => input.checked).length;
-        const allSelected = inputs.length > 0 && selectedCount === inputs.length;
-        const noneSelected = selectedCount === 0;
-        const toggleEl = groupEl.querySelector('.trainer-case-group-toggle');
-
-        groupEl.classList.toggle('is-all-selected', allSelected);
-        groupEl.classList.toggle('is-none-selected', noneSelected);
-        groupEl.classList.toggle('is-partially-selected', !allSelected && !noneSelected);
-        if (toggleEl) {
-            toggleEl.setAttribute('aria-pressed', allSelected ? 'true' : (noneSelected ? 'false' : 'mixed'));
-            toggleEl.setAttribute('aria-label', `${allSelected ? 'Disable' : 'Enable'} all ${groupEl.dataset.groupName} cases`);
-        }
-    });
-}
-
-function syncTrainerCasesModalCount() {
-    const selectedCount = trainerCasesDraft.size;
-    const config = getActiveCaseTrainerConfig();
-    const countEl = getEl('trainer-cases-count');
-    const saveButton = getEl('trainer-cases-save');
-
-    if (countEl) countEl.textContent = `${selectedCount} of ${config.caseIds.length} selected`;
-    if (saveButton) {
-        saveButton.disabled = selectedCount === 0;
-        saveButton.textContent = getSelectedScrambleType() === config.scrambleType
-            ? 'Save cases'
-            : `Save & switch to ${config.label}`;
-    }
-    syncTrainerCaseGroupToggles();
-}
-
-function setTrainerInputChecked(input, checked) {
-    input.checked = checked;
-    if (checked) trainerCasesDraft.add(input.dataset.caseId);
-    else trainerCasesDraft.delete(input.dataset.caseId);
-}
-
-function applyTrainerBulkSelection(action) {
-    document.querySelectorAll('#trainer-cases-grid input[data-case-id]').forEach((input) => {
-        setTrainerInputChecked(input, action === 'all' ? true : action === 'none' ? false : !input.checked);
-    });
-    syncTrainerCasesModalCount();
-}
-
-function renderTrainerCaseGrid() {
-    const config = getActiveCaseTrainerConfig();
-    const gridEl = getEl('trainer-cases-grid');
-    if (!gridEl) return;
-
-    const cases = getVisibleTrainerCases(config);
-    getEl('trainer-cases-selection-hint').textContent = trainerCasesFamilyFilter
-        ? `Bulk actions affect only the ${trainerCasesFamilyFilter} family.`
-        : '';
-    const previewFor = createGridPreviewRenderer(config, gridEl, 'trainer-case-preview');
-    const createCaseOption = (trainerCase) => {
-        const optionEl = document.createElement('label');
-        optionEl.className = 'trainer-case-option';
-        if (config.hideCaseNames) optionEl.classList.add('trainer-case-option-preview-only');
-        optionEl.title = config.hideCaseNames ? trainerCase.name : (trainerCase.category || trainerCase.name);
-
-        const inputEl = document.createElement('input');
-        inputEl.type = 'checkbox';
-        inputEl.className = 'trainer-case-input';
-        inputEl.dataset.caseId = trainerCase.id;
-        inputEl.setAttribute('aria-label', trainerCase.name);
-
-        inputEl.checked = trainerCasesDraft.has(trainerCase.id);
-        const previewEl = previewFor(trainerCase);
-
-        optionEl.append(inputEl, previewEl);
-        if (!config.hideCaseNames) {
-            const nameEl = document.createElement('span');
-            nameEl.className = 'trainer-case-name';
-            nameEl.textContent = trainerCase.gridLabel ?? trainerCase.name;
-            optionEl.appendChild(nameEl);
-        }
-        return optionEl;
-    };
-
-    const fragment = document.createDocumentFragment();
-    gridEl.classList.toggle('is-grouped', config.groupByCategory);
-    if (config.groupByCategory) {
-        const groupedCases = new Map();
-        cases.forEach((trainerCase) => {
-            const groupName = trainerCase.category || 'Other';
-            if (!groupedCases.has(groupName)) groupedCases.set(groupName, []);
-            groupedCases.get(groupName).push(trainerCase);
-        });
-
-        Array.from(groupedCases.entries())
-            .sort(([firstGroupName], [secondGroupName]) => {
-                const firstIndex = TRAINER_CASE_GROUP_ORDER.indexOf(firstGroupName);
-                const secondIndex = TRAINER_CASE_GROUP_ORDER.indexOf(secondGroupName);
-                const fallbackIndex = TRAINER_CASE_GROUP_ORDER.length;
-                return (firstIndex === -1 ? fallbackIndex : firstIndex)
-                    - (secondIndex === -1 ? fallbackIndex : secondIndex);
-            })
-            .forEach(([groupName, trainerCases]) => {
-                const groupEl = document.createElement('section');
-                groupEl.className = 'trainer-case-group';
-                groupEl.dataset.groupName = groupName;
-                groupEl.style.setProperty('--trainer-case-group-columns', Math.min(trainerCases.length, 6));
-
-                const toggleEl = document.createElement('button');
-                toggleEl.type = 'button';
-                toggleEl.className = 'trainer-case-group-toggle';
-
-                const titleEl = document.createElement('span');
-                titleEl.className = 'trainer-case-group-title';
-                titleEl.textContent = groupName;
-                toggleEl.appendChild(titleEl);
-
-                const groupGridEl = document.createElement('div');
-                groupGridEl.className = 'trainer-case-group-grid';
-                trainerCases.forEach((trainerCase) => groupGridEl.appendChild(createCaseOption(trainerCase)));
-                groupEl.append(toggleEl, groupGridEl);
-                fragment.appendChild(groupEl);
-            });
-    } else {
-        cases.forEach((trainerCase) => fragment.appendChild(createCaseOption(trainerCase)));
-    }
-    gridEl.replaceChildren(fragment);
-    trainerCasesSelectionInitialized = true;
-    syncTrainerCasesModalCount();
-}
-
-function setupTrainerFamilyFilter(config) {
-    const wrapper = getEl('trainer-family-filter');
-    const select = getEl('trainer-family-select');
-    trainerCasesFamilyFilter = config.filterByFamily ? (trainerCasesFamilyFilters.get(config.scrambleType) ?? '') : '';
-    if (!wrapper || !select) return;
-    wrapper.hidden = !config.filterByFamily;
-    if (wrapper.hidden) return;
-    const families = ['U', 'T', 'L', 'Anti-S', 'S', 'Pi', 'H', 'PLL'];
-    select.replaceChildren(...['', ...families].map((family) => {
-        const option = document.createElement('option');
-        option.value = family;
-        option.textContent = family || 'All families';
-        return option;
-    }));
-    select.value = trainerCasesFamilyFilter;
-}
-
-function syncTrainerCasesScrollbarWidth() {
-    [getEl('trainer-cases-grid'), getEl('trainer-stats-overview')].filter(Boolean).forEach((scrollEl) => {
-        const scrollbarWidth = Math.max(0, scrollEl.offsetWidth - scrollEl.clientWidth);
-        scrollEl.style.setProperty('--trainer-cases-scrollbar-width', `${scrollbarWidth}px`);
-    });
-}
-
-let trainerCasesOpenRequestId = 0;
-
-async function openTrainerCasesModal(trainerId, returnFocusEl = null, {
-    initialTab = 'cases',
-    initialCaseId = null,
-    preserveHistoryState = false,
-} = {}) {
-    if (!trainerCasesOverlayEl || !CASE_TRAINER_CONFIGS[trainerId]) return;
-    const requestId = ++trainerCasesOpenRequestId;
-    await ensureTrainerCasesLoaded(trainerId);
-    if (requestId !== trainerCasesOpenRequestId || !canOpenSettingsPanel()) return;
-    if (!isTrainerCasesModalOpen()) {
-        if (!preserveHistoryState || !adoptHistoryInterceptionState()) pushHistoryState();
-    }
-    activeCaseTrainerId = trainerId;
-    trainerCasesReturnFocusEl = returnFocusEl instanceof HTMLElement ? returnFocusEl : null;
-    const config = getActiveCaseTrainerConfig();
-    setupTrainerFamilyFilter(config);
-    trainerCasesInitialSelection = config.getSelection();
-    trainerCasesDraft = new Set(trainerCasesInitialSelection);
-    trainerCasesSelectionInitialized = false;
-    getEl('trainer-cases-grid')?.replaceChildren();
-    syncTrainerCasesModalCount();
-    trainerCasesActiveTab = initialTab === 'stats' ? 'stats' : 'cases';
-    trainerStatsEntriesContext = null;
-    closeTrainerStatsDetailModal({ restoreFocus: false });
-    trainerStatsSelectedCaseId = initialCaseId;
-    trainerStatsRenderRequestId += 1;
-    getEl('trainer-cases-title').textContent = `${config.label} Trainer`;
-    setTrainerCasesActiveTab(trainerCasesActiveTab);
-    if (getEl('trainer-cases-grid')) getEl('trainer-cases-grid').scrollTop = 0;
-    if (getEl('trainer-stats-overview')) getEl('trainer-stats-overview').scrollTop = 0;
-    trainerCasesOverlayEl.classList.add('active');
-    trainerCasesOverlayEl.setAttribute('aria-hidden', 'false');
-    window.requestAnimationFrame(() => {
-        if (!isTrainerCasesModalOpen()) return;
-        syncTrainerCasesScrollbarWidth();
-        getEl('trainer-cases-close')?.focus({ preventScroll: true });
-    });
-}
-
-function closeTrainerCasesModal({ isPopState = false, preserveHistoryState = false } = {}) {
-    if (!isTrainerCasesModalOpen()) return;
-    if (!isPopState && !preserveHistoryState) backToDismiss();
-    closeTrainerStatsDetailModal({ restoreFocus: false });
-    trainerStatsRenderRequestId += 1;
-    trainerStatsEntriesContext = null;
-    getEl('trainer-stats-grid')?.setAttribute('aria-busy', 'false');
-    const returnFocusEl = trainerCasesReturnFocusEl;
-    trainerCasesReturnFocusEl = null;
-    trainerPreviewObservers.forEach((observer) => observer.disconnect());
-    trainerPreviewObservers.clear();
-    trainerCasesOverlayEl.classList.remove('active');
-    trainerCasesOverlayEl.setAttribute('aria-hidden', 'true');
-    window.requestAnimationFrame(() => {
-        if (!isTrainerCasesModalOpen() && returnFocusEl?.isConnected) {
-            returnFocusEl.focus({ preventScroll: true });
-        }
-    });
-}
-
-async function confirmTrainerCasesModalClose() {
-    if (!isTrainerCasesSelectionDirty()) return true;
-    if (trainerCasesCloseConfirmationPending) return false;
-
-    trainerCasesCloseConfirmationPending = true;
-    const returnFocusEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    try {
-        const shouldDiscard = await customConfirmChoice('Discard unsaved case selection changes?', {
-            cancelLabel: 'Keep editing',
-            okLabel: 'Discard changes',
-            okValue: true,
-            okClassName: 'btn-danger',
-            defaultAction: 'cancel',
-        });
-        if (shouldDiscard === true) return true;
-        if (returnFocusEl?.isConnected) {
-            window.requestAnimationFrame(() => returnFocusEl.focus({ preventScroll: true }));
-        }
-        return false;
-    } finally {
-        trainerCasesCloseConfirmationPending = false;
-    }
-}
-
-async function requestCloseTrainerCasesModal({ isPopState = false } = {}) {
-    if (!(await confirmTrainerCasesModalClose())) {
-        if (!adoptHistoryInterceptionState()) pushHistoryState();
-        return false;
-    }
-
-    // A dirty modal's confirmation creates a replacement marker after Back
-    // consumes the original. Adopt and dismiss it just like an explicit close.
-    if (isPopState && adoptHistoryInterceptionState()) {
-        closeTrainerCasesModal();
-        return true;
-    }
-
-    closeTrainerCasesModal({ isPopState });
-    return true;
-}
-
 function initTrainerCasesModal() {
-    trainerCasesOverlayEl = getEl('trainer-cases-overlay');
-    trainerStatsDetailLayerEl = getEl('trainer-stats-detail-layer');
-    const gridEl = getEl('trainer-cases-grid');
-    const trainerStatsButton = getEl('btn-trainer-stats');
-    if (!trainerCasesOverlayEl || !gridEl) return;
-
-    window.addEventListener('resize', syncTrainerCasesScrollbarWidth);
-    trainerStatsButton?.addEventListener('click', () => {
-        const trainerId = trainerStatsButton.dataset.trainerId;
-        if (!trainerId || !CASE_TRAINER_CONFIGS[trainerId]) return;
+    trainerDialog = createTrainerDialog(getEl('trainer-host'), {
+        sessions: {
+            activeId: () => sessionManager.getActiveSessionId(),
+            session: (id) => sessionManager.ensureSessionSolvesLoaded(id),
+            all: (id) => sessionManager.getTrainerCaseSolvesSnapshot(id),
+        },
+        history: { push: pushHistoryState, adopt: adoptHistoryInterceptionState, dismiss: backToDismiss },
+        canOpen: () => canOpenSettingsPanel() && !hasBlockingOverlayOpen() && !isSettingsPanelBlocking(),
+        selection: getTrainerCaseSelection,
+        activeType: getSelectedScrambleType,
+        saveSelection: setTrainerCaseSelection,
+        async switchType(type) {
+            const sessionId = sessionManager.getActiveSessionId();
+            const current = () => sessionManager.getActiveSessionId() === sessionId && !battleManager.isJoined();
+            await applyActiveSessionScrambleType(type, {
+                loadScramble: false, allowWhileLoading: true, shouldApply: current,
+            });
+            return current() && getSelectedScrambleType() === type;
+        },
+        async reload(type) {
+            if (getSelectedScrambleType() === type && !battleManager.isJoined()) await reloadScrambleForSelectedType();
+        },
+        confirmDiscard: async () => (await customConfirmChoice('Discard unsaved case selection changes?', {
+            cancelLabel: 'Keep editing', okLabel: 'Discard changes', okValue: true,
+            okClassName: 'btn-danger', defaultAction: 'cancel',
+        })) === true,
+        showSolve(solve, index, detailLabel, back) {
+            setModalCloseHandler(back);
+            showSolveDetail(solve, index, null, { enableStatNavigation: false, detailLabel });
+        },
+    });
+    const button = getEl('btn-trainer-stats');
+    button?.addEventListener('click', () => {
         closeScrambleTypeMenus();
         hideShortcutTooltip();
-        openTrainerCasesModal(trainerId, trainerStatsButton, { initialTab: 'stats' });
-    });
-    getEl('trainer-family-select')?.addEventListener('change', (event) => {
-        trainerCasesFamilyFilter = event.target.value;
-        trainerCasesFamilyFilters.set(getActiveCaseTrainerConfig().scrambleType, trainerCasesFamilyFilter);
-        trainerCasesSelectionInitialized = false;
-        if (trainerCasesActiveTab === 'cases') renderTrainerCaseGrid();
-        else if (trainerStatsEntriesContext) {
-            renderTrainerStatsGrid(getActiveCaseTrainerConfig(), trainerStatsEntriesContext.entriesByCase);
-        }
-        getEl('trainer-cases-grid').scrollTop = 0;
-        getEl('trainer-stats-overview').scrollTop = 0;
-        window.requestAnimationFrame(syncTrainerCasesScrollbarWidth);
-    });
-    gridEl.addEventListener('change', (event) => {
-        if (!event.target.matches('input[data-case-id]')) return;
-        setTrainerInputChecked(event.target, event.target.checked);
-        syncTrainerCasesModalCount();
-    });
-    gridEl.addEventListener('click', (event) => {
-        const toggleEl = event.target.closest('.trainer-case-group-toggle');
-        if (!toggleEl || !gridEl.contains(toggleEl)) return;
-        const groupEl = toggleEl.closest('.trainer-case-group');
-        const inputs = Array.from(groupEl?.querySelectorAll('input[data-case-id]') || []);
-        const shouldSelect = !inputs.every((input) => input.checked);
-        inputs.forEach((input) => setTrainerInputChecked(input, shouldSelect));
-        syncTrainerCasesModalCount();
-    });
-    getEl('trainer-cases-select-all')?.addEventListener('click', () => applyTrainerBulkSelection('all'));
-    getEl('trainer-cases-select-none')?.addEventListener('click', () => applyTrainerBulkSelection('none'));
-    getEl('trainer-cases-invert')?.addEventListener('click', () => applyTrainerBulkSelection('invert'));
-    getEl('trainer-cases-close')?.addEventListener('click', () => void requestCloseTrainerCasesModal());
-    getEl('trainer-cases-cancel')?.addEventListener('click', () => void requestCloseTrainerCasesModal());
-    getEl('trainer-cases-tab-cases')?.addEventListener('click', () => setTrainerCasesActiveTab('cases'));
-    getEl('trainer-cases-tab-stats')?.addEventListener('click', () => setTrainerCasesActiveTab('stats'));
-    getEl('trainer-cases-overlay')?.querySelector('.trainer-cases-tabs')?.addEventListener('keydown', (event) => {
-        const tabs = ['cases', 'stats'];
-        const currentIndex = tabs.indexOf(trainerCasesActiveTab);
-        let nextIndex = currentIndex;
-
-        if (event.key === 'ArrowLeft') nextIndex = (currentIndex - 1 + tabs.length) % tabs.length;
-        else if (event.key === 'ArrowRight') nextIndex = (currentIndex + 1) % tabs.length;
-        else if (event.key === 'Home') nextIndex = 0;
-        else if (event.key === 'End') nextIndex = tabs.length - 1;
-        else return;
-
-        event.preventDefault();
-        const nextTab = tabs[nextIndex];
-        setTrainerCasesActiveTab(nextTab);
-        getEl(`trainer-cases-tab-${nextTab}`)?.focus({ preventScroll: true });
-    });
-    getEl('trainer-stats-scope-session')?.addEventListener('click', () => {
-        if (trainerStatsScope === 'session') return;
-        trainerStatsScope = 'session';
-        trainerStatsSelectedCaseId = null;
-        void renderTrainerStats();
-    });
-    getEl('trainer-stats-scope-all')?.addEventListener('click', () => {
-        if (trainerStatsScope === 'all') return;
-        trainerStatsScope = 'all';
-        trainerStatsSelectedCaseId = null;
-        void renderTrainerStats();
-    });
-    getEl('trainer-stats-grid')?.addEventListener('click', (event) => {
-        const card = event.target.closest('.trainer-stat-card[data-case-id]');
-        if (!card) return;
-        const caseId = card.dataset.caseId;
-        const context = trainerStatsEntriesContext;
-        if (!context
-            || context.trainerId !== activeCaseTrainerId
-            || context.scope !== trainerStatsScope
-            || (context.scope === 'session' && context.sessionId !== sessionManager.getActiveSessionId())
-            || !isTrainerCasesModalOpen()
-            || trainerCasesActiveTab !== 'stats') return;
-        renderTrainerStatsDetail(caseId, context.entriesByCase, card);
-    });
-    getEl('trainer-stats-detail-close')?.addEventListener('click', closeTrainerStatsDetailModal);
-    getEl('trainer-stats-times')?.addEventListener('click', async (event) => {
-        const button = event.target.closest('.trainer-stat-time[data-solve-id]');
-        if (!button) return;
-        const trainerId = activeCaseTrainerId;
-        const caseId = trainerStatsSelectedCaseId;
-        const session = await sessionManager.ensureSessionSolvesLoaded(button.dataset.sessionId);
-        if (!isTrainerCasesModalOpen() || activeCaseTrainerId !== trainerId || trainerStatsSelectedCaseId !== caseId) return;
-        const solveIndex = session?.solves?.findIndex((solve) => solve.id === button.dataset.solveId) ?? -1;
-        const solve = solveIndex >= 0 ? session.solves[solveIndex] : null;
-        if (!solve) return;
-        const config = getActiveCaseTrainerConfig();
-        const trainerCase = config.cases.find((entry) => entry.id === trainerStatsSelectedCaseId);
-        const returnContext = {
-            trainerId: activeCaseTrainerId,
-            caseId: trainerStatsSelectedCaseId,
-            scope: trainerStatsScope,
-            returnFocusEl: trainerCasesReturnFocusEl,
-        };
-        if (!(await confirmTrainerCasesModalClose())) return;
-        trainerCasesReturnFocusEl = null;
-        closeTrainerCasesModal({ preserveHistoryState: true });
-        setModalCloseHandler(async () => {
-            trainerStatsScope = returnContext.scope;
-            await openTrainerCasesModal(returnContext.trainerId, returnContext.returnFocusEl, {
-                initialTab: 'stats',
-                initialCaseId: returnContext.caseId,
-                preserveHistoryState: true,
-            });
-        });
-        showSolveDetail(solve, solveIndex, null, {
-            enableStatNavigation: false,
-            detailLabel: trainerCase?.name || config.label,
-        });
-    });
-    getEl('trainer-cases-save')?.addEventListener('click', async () => {
-        const config = getActiveCaseTrainerConfig();
-        const selection = getTrainerCasesModalDraftSelection();
-        if (selection.length === 0) return;
-        config.setSelection(selection);
-        await applyActiveSessionScrambleType(config.scrambleType, {
-            loadScramble: false,
-            allowWhileLoading: true,
-        });
-        closeTrainerCasesModal();
-
-        if (getSelectedScrambleType() === config.scrambleType && !battleManager.isJoined()) {
-            await reloadScrambleForSelectedType();
-        }
-    });
-
-    let trainerCasesMouseDownTarget = null;
-    let trainerCasesMouseUpTarget = null;
-    trainerCasesOverlayEl.addEventListener('mousedown', (event) => {
-        trainerCasesMouseDownTarget = event.target;
-    });
-    trainerCasesOverlayEl.addEventListener('mouseup', (event) => {
-        trainerCasesMouseUpTarget = event.target;
-    });
-    trainerCasesOverlayEl.addEventListener('click', () => {
-        if (trainerCasesMouseDownTarget === trainerCasesOverlayEl
-            && trainerCasesMouseUpTarget === trainerCasesOverlayEl) {
-            void requestCloseTrainerCasesModal();
-        }
-        trainerCasesMouseDownTarget = null;
-        trainerCasesMouseUpTarget = null;
-    });
-    let trainerStatsDetailMouseDownTarget = null;
-    let trainerStatsDetailMouseUpTarget = null;
-    trainerStatsDetailLayerEl?.addEventListener('mousedown', (event) => {
-        trainerStatsDetailMouseDownTarget = event.target;
-    });
-    trainerStatsDetailLayerEl?.addEventListener('mouseup', (event) => {
-        trainerStatsDetailMouseUpTarget = event.target;
-    });
-    trainerStatsDetailLayerEl?.addEventListener('click', () => {
-        if (trainerStatsDetailMouseDownTarget === trainerStatsDetailLayerEl
-            && trainerStatsDetailMouseUpTarget === trainerStatsDetailLayerEl) {
-            closeTrainerStatsDetailModal();
-        }
-        trainerStatsDetailMouseDownTarget = null;
-        trainerStatsDetailMouseUpTarget = null;
-    });
-    document.addEventListener('keydown', (event) => {
-        if (!isTrainerCasesModalOpen()) return;
-        if (event.code === 'Escape') {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            if (trainerStatsDetailLayerEl && !trainerStatsDetailLayerEl.hidden) {
-                closeTrainerStatsDetailModal();
-            } else {
-                void requestCloseTrainerCasesModal();
-            }
-            return;
-        }
-        if (event.key !== 'Tab') return;
-
-        const focusRoot = trainerStatsDetailLayerEl && !trainerStatsDetailLayerEl.hidden
-            ? trainerStatsDetailLayerEl
-            : trainerCasesOverlayEl;
-        const focusableEls = Array.from(focusRoot.querySelectorAll(
-            'button:not(:disabled), input:not(:disabled), select:not(:disabled), [href], [tabindex]:not([tabindex="-1"])',
-        )).filter((element) => element instanceof HTMLElement && element.tabIndex >= 0 && !element.closest('[hidden]'));
-        if (focusableEls.length === 0) {
-            event.preventDefault();
-            return;
-        }
-
-        const firstEl = focusableEls[0];
-        const lastEl = focusableEls[focusableEls.length - 1];
-        if (!focusRoot.contains(document.activeElement)) {
-            event.preventDefault();
-            firstEl.focus();
-        } else if (event.shiftKey && document.activeElement === firstEl) {
-            event.preventDefault();
-            lastEl.focus();
-        } else if (!event.shiftKey && document.activeElement === lastEl) {
-            event.preventDefault();
-            firstEl.focus();
-        }
+        void trainerDialog.open(button.dataset.trainerId, button, 'stats');
     });
 }
 
@@ -7319,7 +6345,7 @@ function scheduleIdleTaskWhenNotSolving(task, { idleTimeout = 2500, fallbackDela
 function scheduleDeferredServiceWorkerRegistration() {
     const start = () => {
         scheduleIdleTaskWhenNotSolving(() => {
-            void registerServiceWorker();
+            void registerServiceWorker(APP_BUILD_ID, showServiceWorkerUpdateToast);
         }, { idleTimeout: 2500, fallbackDelay: 1000 });
     };
 
@@ -8156,34 +7182,10 @@ function initCameraBackgroundToggleButton() {
 }
 
 // ──── Scramble ────
-const SCRAMBLE_SUBSET_PARENT_BY_TYPE = new Map([
-    ['ll', '333'],
-    ['cmll', '333'],
-    ['pll', '333'],
-    ['zbll', '333'],
-    ['lsll', '333'],
-    ['222cll', '222'],
-    ['222eg1', '222'],
-    ['222eg2', '222'],
-    ['pyrl4e', 'pyram'],
-]);
-const SCRAMBLE_SUBSET_OPTIONS_BY_PUZZLE = Object.freeze({
-    333: Object.freeze([
-        Object.freeze({ id: 'll', menuLabel: 'OLL' }),
-        Object.freeze({ id: 'pll', menuLabel: 'PLL' }),
-        Object.freeze({ id: 'zbll', menuLabel: 'ZBLL' }),
-        Object.freeze({ id: 'lsll', menuLabel: 'LSLL' }),
-        Object.freeze({ id: 'cmll', menuLabel: 'CMLL' }),
-    ]),
-    222: Object.freeze([
-        Object.freeze({ id: '222cll', menuLabel: 'CLL' }),
-        Object.freeze({ id: '222eg1', menuLabel: 'EG1' }),
-        Object.freeze({ id: '222eg2', menuLabel: 'EG2' }),
-    ]),
-    pyram: Object.freeze([
-        Object.freeze({ id: 'pyrl4e', menuLabel: 'L4E' }),
-    ]),
-});
+const SCRAMBLE_SUBSET_PARENT_BY_TYPE = new Map(Object.entries(TYPE_PUZZLES));
+const SCRAMBLE_SUBSET_OPTIONS_BY_PUZZLE = Object.freeze(Object.fromEntries(
+    Object.entries(SUBSET_MENU_ORDER).map(([puzzle, types]) => [puzzle, types.map(getScrambleTypeMeta)]),
+));
 const SCRAMBLE_PUZZLE_OPTIONS = Object.freeze(
     SCRAMBLE_TYPE_OPTIONS.filter((option) => !SCRAMBLE_SUBSET_PARENT_BY_TYPE.has(option.id)),
 );
@@ -8301,8 +7303,7 @@ function renderScrambleSubsetOptions(menuEl, puzzleId = '') {
     const fragment = document.createDocumentFragment();
 
     subsetOptions.forEach((option) => {
-        const trainerEntry = Object.entries(CASE_TRAINER_CONFIGS)
-            .find(([, config]) => config.scrambleType === option.id) || null;
+        const trainerId = SCRAMBLE_TYPE_TRAINERS[option.id];
         const optionButton = document.createElement('button');
         optionButton.type = 'button';
         optionButton.className = 'scramble-type-option scramble-type-subset-option';
@@ -8312,8 +7313,8 @@ function renderScrambleSubsetOptions(menuEl, puzzleId = '') {
         optionButton.setAttribute('aria-checked', 'false');
         optionButton.textContent = option.menuLabel;
 
-        if (puzzleId === '333' && trainerEntry) {
-            const [trainerId, config] = trainerEntry;
+        if (puzzleId === '333' && trainerId) {
+            const config = CASE_TRAINER_CONFIGS[trainerId];
             const rowEl = document.createElement('div');
             rowEl.className = 'scramble-type-option-row';
             rowEl.setAttribute('role', 'none');
@@ -8323,7 +7324,7 @@ function renderScrambleSubsetOptions(menuEl, puzzleId = '') {
             configureButton.className = 'scramble-type-option scramble-case-configure-option scramble-case-count-option';
             configureButton.dataset.configureCases = trainerId;
             configureButton.setAttribute('role', 'menuitem');
-            const selectedCount = config.getSelection().length;
+            const selectedCount = getTrainerCaseSelection(trainerId).length;
             configureButton.setAttribute(
                 'aria-label',
                 `Edit ${config.label} cases, ${selectedCount} of ${config.caseIds.length} selected`,
@@ -8681,17 +7682,16 @@ function syncScrambleTypeMenus(type = getSelectedScrambleType()) {
     const battleCreateScrambleTypeSelect = getEl('battle-create-scramble-type');
     const buttonLabel = getScrambleTypeButtonLabel(activeType);
     const buttonDescription = getScrambleTypeButtonDescription(activeType);
-    const trainerEntry = Object.entries(CASE_TRAINER_CONFIGS)
-        .find(([, config]) => config.scrambleType === activeType) || null;
+    const trainerId = SCRAMBLE_TYPE_TRAINERS[activeType];
     const trainerStatsButton = getEl('btn-trainer-stats');
     const sessionInfo = getEl('session-info');
 
     if (trainerStatsButton) {
-        const isVisible = Boolean(trainerEntry) && !battleManager.isJoined() && !isBattleEnvironmentActive;
+        const isVisible = Boolean(trainerId) && !battleManager.isJoined() && !isBattleEnvironmentActive;
         trainerStatsButton.hidden = !isVisible;
         sessionInfo?.classList.toggle('trainer-stats-available', isVisible);
-        if (trainerEntry) {
-            const [trainerId, config] = trainerEntry;
+        if (trainerId) {
+            const config = CASE_TRAINER_CONFIGS[trainerId];
             trainerStatsButton.dataset.trainerId = trainerId;
             trainerStatsButton.setAttribute('aria-label', `Open ${config.label} trainer stats`);
             const labelEl = trainerStatsButton.querySelector('.trainer-stats-launch-label');
@@ -8778,13 +7778,15 @@ async function reloadScrambleForSelectedType() {
 async function applyActiveSessionScrambleType(nextType, {
     loadScramble = true,
     allowWhileLoading = false,
+    shouldApply = null,
 } = {}) {
     if (!allowWhileLoading && document.getElementById('scramble-text')?.classList.contains('loading')) return false;
     if (battleManager.isJoined()) return false;
 
     const activeSessionId = sessionManager.getActiveSessionId();
     if (activeSessionId) {
-        await sessionManager.setSessionScrambleType(activeSessionId, nextType);
+        await sessionManager.setSessionScrambleType(activeSessionId, nextType, { shouldApply });
+        if (shouldApply && !shouldApply()) return false;
         if (sessionManager.getActiveSessionScrambleType() !== nextType) return false;
     }
 
@@ -9221,7 +8223,7 @@ function initScrambleControls() {
             if (configureCasesEl instanceof HTMLButtonElement && dropdownEl.contains(configureCasesEl)) {
                 const returnFocusEl = menuEl.querySelector('.scramble-type-btn');
                 closeScrambleTypeMenus();
-                openTrainerCasesModal(configureCasesEl.dataset.configureCases || 'oll', returnFocusEl);
+                void trainerDialog.open(configureCasesEl.dataset.configureCases || 'oll', returnFocusEl);
                 return;
             }
 
@@ -10287,7 +9289,7 @@ function initKeyboardShortcuts() {
 
     document.addEventListener('keydown', (e) => {
         if (e.defaultPrevented) return;
-        if (isDailyStreakModalOpen()) return;
+        if (isDailyStreakModalOpen() || trainerDialog?.isOpen()) return;
 
         const slashShortcutPressed = isSlashShortcut(e);
         const isShortcutHelpKey = slashShortcutPressed && (e.ctrlKey || e.metaKey);
@@ -14971,7 +13973,7 @@ function initScrambleGeneratorControls() {
     const getCaseSelectionDetails = (type = typeSelect.value) => {
         const trainerId = SCRAMBLE_TYPE_TRAINERS[type];
         const config = CASE_TRAINER_CONFIGS[trainerId];
-        return config ? { selectedCount: config.getSelection().length, totalCount: config.caseIds.length } : null;
+        return config ? { selectedCount: getTrainerCaseSelection(trainerId).length, totalCount: config.caseIds.length } : null;
     };
 
     const syncCaseOption = () => {

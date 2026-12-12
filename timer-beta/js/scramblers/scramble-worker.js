@@ -26,14 +26,11 @@ self.kernel = {
     },
 };
 
-var _workerParams = new URL(self.location.href).searchParams;
-var _assetVersion = _workerParams.get('v') || '';
-var _versionSuffix = _assetVersion ? ('?v=' + encodeURIComponent(_assetVersion)) : '';
 var _loadedScripts = Object.create(null);
 
 function loadChunk(filename) {
     if (_loadedScripts[filename]) return;
-    importScripts(filename + _versionSuffix);
+    importScripts(filename);
     _loadedScripts[filename] = true;
 }
 
