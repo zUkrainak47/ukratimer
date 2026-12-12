@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createStorageHarness } from './helpers/storage-harness.mjs';
 import { createScrambleWorkerContext } from './helpers/scramble-worker-harness.mjs';
-import { buildCsTimerScrambleFilter, resolveCsTimerTrainerSelections } from '../js/cstimer-trainer-metadata.mjs';
-import { TRAINER_CASE_IDS, TRAINER_DEFAULT_CASE_IDS } from '../js/trainer-case-ids.js';
+import { buildCsTimerScrambleFilter, resolveCsTimerTrainerSelections } from '../src/infrastructure/csTimer.ts';
+import { TRAINER_CASE_IDS, TRAINER_DEFAULT_CASE_IDS } from '../src/domain/trainers.ts';
 
 const harness = createStorageHarness();
 for (const key of ['indexedDB', 'IDBKeyRange', 'localStorage', 'document']) globalThis[key] = harness[key];

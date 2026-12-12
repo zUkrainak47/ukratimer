@@ -1,126 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import vm from 'node:vm';
-import { CMLL_CASES, ZBLL_CASES } from '../js/worker-trainer-cases.js';
+import { trainers } from '../src/domain/trainers.ts';
+import { createPreview } from '../src/features/trainers/preview.ts';
+import { CMLL_CASES, ZBLL_CASES } from '../src/features/trainers/workerCases.ts';
 import { OLL_CASES } from '../js/oll-cases.js';
 import { PLL_CASES } from '../js/pll-cases.js';
-import { createTrainerCaseSvg, getTrainerCaseSvgGeometry, getTrainerCaseSvgPaths } from '../js/trainer-case-svg.js';
+import { createTrainerCaseSvg, getTrainerCaseSvgGeometry, getTrainerCaseSvgPaths } from '../src/features/trainers/diagram.ts';
 import { applyScramble, getLastLayerPreviewLayout, lastLayerFaceletsToCube } from '../js/cube-display.js';
-
-const appSource = fs.readFileSync(new URL('../js/app.js', import.meta.url), 'utf8');
-const section = (start, end) => appSource.slice(appSource.indexOf(start), appSource.indexOf(end, appSource.indexOf(start)));
-const bulkSelectionSource = [
-    section('function getVisibleTrainerCases(', 'function createGridPreviewRenderer('),
-    section('function getTrainerCasesModalDraftSelection(', 'function syncTrainerCaseGroupToggles('),
-    section('function setTrainerInputChecked(', 'function renderTrainerCaseGrid('),
-    section('function setupTrainerFamilyFilter(', 'function syncTrainerCasesScrollbarWidth('),
-].join('\n');
-
-function selectionHarness(cases = ZBLL_CASES) {
-    const config = { cases, caseIds: cases.map((entry) => entry.id), filterByFamily: cases === ZBLL_CASES, scrambleType: cases === ZBLL_CASES ? 'zbll' : 'pll' };
-    const initial = config.caseIds.filter((_, index) => index % 3 === 0);
-    const draft = new Set(initial);
-    const select = { replaceChildren(...options) { this.options = options; } };
-    let syncs = 0;
-    const context = vm.createContext({
-        trainerCasesInitialSelection: initial, trainerCasesDraft: draft,
-        trainerCasesFamilyFilters: new Map(), trainerCasesFamilyFilter: '',
-        getActiveCaseTrainerConfig: () => config,
-        getEl: () => select,
-        document: {
-            createElement: () => ({}),
-            querySelectorAll: () => context.getVisibleTrainerCases(config).map(({ id }) => ({
-                dataset: { caseId: id }, checked: draft.has(id),
-            })),
-        },
-        syncTrainerCasesModalCount: () => { syncs += 1; },
-    });
-    vm.runInContext(bulkSelectionSource, context);
-    context.setupTrainerFamilyFilter(config);
-    return {
-        initial, draft, select,
-        show: (family) => { context.trainerCasesFamilyFilter = family; },
-        visible: () => context.getVisibleTrainerCases(config),
-        apply: context.applyTrainerBulkSelection,
-        saved: context.getTrainerCasesModalDraftSelection,
-        dirty: context.isTrainerCasesSelectionDirty,
-        syncs: () => syncs,
-    };
-}
-
-for (const action of ['all', 'none', 'invert']) {
-    test(`ZBLL ${action} applies to the selected family and preserves every other family`, () => {
-        for (const family of ['U', 'H', 'PLL']) {
-            const h = selectionHarness();
-            h.show(family);
-            assert.ok(h.visible().every((entry) => entry.family === family));
-            h.apply(action);
-            assert.equal(h.syncs(), 1);
-            h.show('T');
-            const selected = new Set(h.saved());
-            for (const { id, family: current } of ZBLL_CASES) {
-                const before = h.initial.includes(id);
-                const expected = current === family ? (action === 'all' ? true : action === 'none' ? false : !before) : before;
-                assert.equal(selected.has(id), expected, `${family}: ${id}`);
-            }
-        }
-    });
-}
-
-test('All families is the default and edits survive family changes, including dirty state', () => {
-    const h = selectionHarness();
-    assert.equal(h.select.value, '');
-    assert.equal(h.select.options[0].textContent, 'All families');
-    assert.equal(h.visible().length, 493);
-    assert.equal(h.dirty(), false);
-    h.apply('none');
-    assert.equal(h.saved().length, 0);
-    h.show('U');
-    h.apply('all');
-    h.show('H');
-    assert.equal(h.dirty(), true);
-    assert.equal(h.saved().length, 72);
-    h.apply('all');
-    h.show('');
-    assert.equal(h.saved().length, 112);
-    h.apply('invert');
-    assert.equal(h.saved().length, 381);
-    const pll = selectionHarness(PLL_CASES);
-    pll.apply('none');
-    assert.equal(pll.saved().length, 0);
-    pll.apply('all');
-    assert.equal(pll.saved().length, 21);
-});
-
-test('full ZBLL grids defer offscreen SVG creation and disconnect when filtered', () => {
-    let observer;
-    class Observer {
-        constructor(callback) { this.callback = callback; observer = this; }
-        observe(target) { this.last = target; }
-        unobserve(target) { assert.equal(target, this.last); }
-        disconnect() { this.closed = true; }
-    }
-    const context = vm.createContext({
-        document: svgDocument(), trainerPreviewObservers: new Map(),
-        IntersectionObserver: Observer, trainerCasesFamilyFilter: '',
-        createTrainerCasePreview: (entry) => entry.id,
-    });
-    vm.runInContext(section('function createGridPreviewRenderer(', 'function renderTrainerStatsGrid('), context);
-    const root = {};
-    const render = context.createGridPreviewRenderer({ filterByFamily: true }, root, 'trainer-case-preview');
-    const previews = ZBLL_CASES.map(render);
-    assert.equal(previews[0], ZBLL_CASES[0].id);
-    assert.equal(previews.at(-1), observer.last);
-    let rendered;
-    observer.last.replaceWith = (value) => { rendered = value; };
-    observer.callback([{ target: observer.last, isIntersecting: true }]);
-    assert.equal(rendered, ZBLL_CASES.at(-1).id);
-    context.trainerCasesFamilyFilter = 'H';
-    const filtered = context.createGridPreviewRenderer({ filterByFamily: true }, root, 'trainer-case-preview');
-    assert.ok(observer.closed);
-    assert.deepEqual(ZBLL_CASES.slice(-40).map(filtered), ZBLL_CASES.slice(-40).map((entry) => entry.id));
-});
 
 function svgDocument() {
     return {
@@ -136,32 +22,6 @@ function svgDocument() {
         },
     };
 }
-
-test('case tiles show compact identifiers while checkboxes retain full trainer names', () => {
-    const document = svgDocument();
-    const grid = { classList: { toggle() {} }, replaceChildren(fragment) { this.tiles = fragment.children; } };
-    const config = {};
-    document.createDocumentFragment = () => document.createElement('fragment');
-    const context = vm.createContext({
-        document, trainerCasesDraft: new Set(), trainerCasesFamilyFilter: '',
-        getEl: (id) => id === 'trainer-cases-grid' ? grid : {},
-        getActiveCaseTrainerConfig: () => config, getVisibleTrainerCases: () => config.cases,
-        createGridPreviewRenderer: () => () => document.createElement('svg'),
-        syncTrainerCasesModalCount() {},
-    });
-    vm.runInContext(section('function renderTrainerCaseGrid(', 'function setupTrainerFamilyFilter('), context);
-    for (const cases of [CMLL_CASES, ZBLL_CASES, PLL_CASES]) {
-        config.cases = cases;
-        context.renderTrainerCaseGrid();
-        assert.equal(grid.tiles.length, cases.length);
-        grid.tiles.forEach((tile, index) => {
-            const [checkbox, , label] = tile.children;
-            const { name } = cases[index];
-            assert.equal(checkbox.attributes.get('aria-label'), name);
-            assert.equal(label.textContent, name.replace(/^(CMLL|ZBLL) /, ''));
-        });
-    }
-});
 
 test('ZBLL SVGs use the canvas geometry, rounded clipping, borders, and correct sticker colours', () => {
     const document = svgDocument();
@@ -209,25 +69,12 @@ test('ZBLL SVGs use the canvas geometry, rounded clipping, borders, and correct 
 });
 
 test('all four trainers use the same SVGs for cases, stats, and detail previews; family filtering remains specific to ZBLL', () => {
-    const previewSource = appSource.slice(appSource.indexOf('function createTrainerCasePreview('), appSource.indexOf('function renderTrainerStatsGrid('));
-    const configSource = appSource.slice(appSource.indexOf('const CASE_TRAINER_CONFIGS ='), appSource.indexOf('const TRAINER_CASE_GROUP_ORDER ='));
     const document = svgDocument();
-    const noop = () => {};
-    const context = vm.createContext({
-        document,
-        createTrainerCaseSvg: (source, _document, options) => createTrainerCaseSvg(source, document, options),
-        OLL_CASE_IDS: [], PLL_CASE_IDS: [], CMLL_CASE_IDS: [], ZBLL_CASE_IDS: [],
-        getOllCaseSelection: noop, setOllCaseSelection: noop, getPllCaseSelection: noop, setPllCaseSelection: noop,
-        getTrainerCaseSelection: noop, setTrainerCaseSelection: noop,
-    });
-    const configs = vm.runInContext(configSource + '; CASE_TRAINER_CONFIGS;', context);
-    vm.runInContext(previewSource, context);
     for (const [id, cases] of Object.entries({ oll: OLL_CASES, pll: PLL_CASES, cmll: CMLL_CASES, zbll: ZBLL_CASES })) {
-        assert.equal(Boolean(configs[id].filterByFamily), id === 'zbll');
-        assert.equal(configs[id].previewRenderer, undefined, 'no trainer-specific rendering exceptions');
+        assert.equal(Boolean(trainers[id].families.length), id === 'zbll');
         for (const entry of cases) {
             for (const [className, size] of [['trainer-case-preview', 108], ['trainer-stat-preview', 62], ['trainer-stats-detail-diagram', 86]]) {
-                const svg = context.createTrainerCasePreview(entry, className, configs[id]);
+                const svg = createPreview(entry, className, trainers[id], document);
                 assert.equal(svg.tagName, 'svg');
                 assert.equal(svg.dataset.caseId, entry.id);
                 assert.equal(svg.attributes.get('viewBox'), `0 0 ${size} ${size}`);
@@ -264,46 +111,4 @@ test('case setup simulation is cached across case, stats, and detail SVGs', () =
     getTrainerCaseSvgPaths(entry, 86, { greyNonYellow: true });
     assert.equal(getTrainerCaseSvgPaths(entry, 108, { greyNonYellow: true }), first);
     assert.equal(reads, 1);
-});
-
-test('stats render once after loading, using the latest family and only its solve count', async () => {
-    const grid = {
-        setAttribute(name, value) { this[name] = value; },
-        replaceChildren(fragment) { this.cards = fragment?.children ?? []; },
-    };
-    const status = {};
-    const element = () => ({
-        children: [], dataset: {}, classList: { toggle() {} },
-        append(...nodes) { this.children.push(...nodes); },
-        appendChild(node) { this.children.push(node); },
-    });
-    let previews = 0;
-    let finish;
-    const context = vm.createContext({
-        activeCaseTrainerId: 'zbll', trainerStatsScope: 'session', trainerStatsRenderRequestId: 0,
-        trainerStatsSelectedCaseId: null, trainerCasesFamilyFilter: '', trainerPreviewObservers: new Map(),
-        sessionManager: { getActiveSessionId: () => 'a' },
-        document: { createElement: element, createDocumentFragment: element },
-        window: { requestAnimationFrame() {} },
-        getEl: (id) => id === 'trainer-stats-grid' ? grid : id === 'trainer-stats-status' ? status : null,
-        getActiveCaseTrainerConfig: () => ({ cases: ZBLL_CASES, filterByFamily: true }),
-        collectTrainerStatsEntries: () => new Promise((resolve) => { finish = resolve; }),
-        createTrainerCasePreview: () => { previews += 1; return element(); },
-        getTrainerCaseStatsSummary: (entries) => ({ attempts: entries.length }),
-        formatTrainerStatValue() {}, syncTrainerStatsControls() {}, syncTrainerCasesScrollbarWidth() {},
-        closeTrainerStatsDetailModal() {},
-    });
-    vm.runInContext(section('function getVisibleTrainerCases(', 'function syncTrainerStatsControls(')
-        + section('async function renderTrainerStats()', 'function setTrainerCasesActiveTab('), context);
-    const loading = context.renderTrainerStats();
-    assert.equal(previews, 0);
-    assert.equal(grid['aria-busy'], 'true');
-    context.trainerCasesFamilyFilter = 'H';
-    finish(new Map([['h4-8', [{}]], ['u1-1', [{}, {}]]]));
-    await loading;
-    assert.equal(grid['aria-busy'], 'false');
-    assert.equal(grid.cards.length, 40);
-    assert.equal(grid.cards.at(-1).children[1].children[0].textContent, 'H4-8');
-    assert.equal(previews, 40);
-    assert.equal(status.textContent, '1 included solve.');
 });

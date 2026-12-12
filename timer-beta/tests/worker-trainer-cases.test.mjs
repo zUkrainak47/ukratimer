@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createScrambleWorkerContext } from './helpers/scramble-worker-harness.mjs';
-import { WORKER_TRAINER_CASES } from '../js/worker-trainer-cases.js';
-import { CMLL_CASE_IDS, ZBLL_CASE_IDS, DEFAULT_ZBLL_CASE_IDS } from '../js/trainer-case-ids.js';
+import { WORKER_TRAINER_CASES } from '../src/features/trainers/workerCases.ts';
+import { CMLL_CASE_IDS, ZBLL_CASE_IDS, DEFAULT_ZBLL_CASE_IDS } from '../src/domain/trainers.ts';
 import { applyScramble, lastLayerFaceletsToCube } from '../js/cube-display.js';
-import { pickTrainerCaseId } from '../js/trainer-case-picker.js';
+import { pickTrainerCaseId } from '../src/domain/trainers.ts';
 import { createOllCaseScramble } from '../js/oll-cases.js';
 import { createPllCaseScramble } from '../js/pll-cases.js';
 

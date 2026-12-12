@@ -1,4 +1,4 @@
-import { pickTrainerCaseId } from './trainer-case-picker.js?v=2026121203';
+import { pickTrainerCaseId, sanitizeTrainerCaseSelection, PLL_CASE_IDS } from '../src/domain/trainers.ts';
 
 /**
  * PLL case catalogue generated from PLL_algorithms_deduplicated.xlsx.
@@ -13,7 +13,7 @@ import {
     createLastLayerCaseScramble,
     invertFaceTurnAlgorithm,
     normalizeAlgorithmToFaceTurns,
-} from './oll-cases.js?v=2026121203';
+} from './oll-cases.js';
 
 const RAW_PLL_CASES = [
     ["Aa","Adj Swap","x R2' D2' R U R' D2' R U' R x'",["x (R' U R') D2 (R U' R') D2 R2 x'","x R' U R' D2 R U' R' D2 R2 x'","y' x L2 D2 L' U' L D2 L' U L'","y x' R2 D2 R' U' R D2 R' U R' x","l' U R' D2 R U' R' D2 R2 x'","y' r U r' U' r' F r2 U' r' U' r U r' F'","R' F R' B2 R F' R' B2 R2","R' B' R2 D R' U' R D' R' U R' B R","x' R' D R' U2 R D' R' U2 R2","y' R U R' F' r U R' U' r' F R2 U' R'","R' D R U2 R' D' R U' R' D R U' R' D' R","y2 x' L' U L' D2 L U' L' D2 L2","R' F R' f2 r U' r' f2 R2","y l2 B2 l' U' l B2 l' U l'","F U R2 D R' U' R D' R' U R' U' F'","y' r U r' U' r' F r2 U' r' U' r U r' F'","y2 R' U' D' R' D R U' R' D' R U2 D R","y2 R' U' R U' R' F' R U R' U' R' F R U2 R","y2 R' D R U' R' D' R U' R' D R U2 R' D' R","y R' D' R U' R' D R U2 R' D' R U' R' D R","x R' U R' D2 R U' R' D2 R2","R' D' R U2 R' D R U' R' D' R U' R' D R","y' r U R' F' r U R' U' r' F R2 U' r'","y R F R' U R' D' R U' R' D R2 F' R'","y' r2 F2 r' U' r F2 r' U r'","R' F R' f2 L F' L' f2 R2","y' r2 F2 r' U' r F2 r3 U r'","y' R D R' U2 R D' R' U' R D R' U' R D' R'","l' U R' D2 R U' R' D2 R2","l' U R' D2 R U' R' D2 R l","R' U' R U' R' U R' D' R U' R' D R2 U R' U R","x' U2 R2 U' L' U R2 U' L U' x","y x' l2 U2 l' F' l U2 l' F l' x","y' R U R' U' R' F R U R' U' R' F' R U R2 U' R'","y2 U r U r' U' r' F r2 U' r' U' r U r' F'","y' x' U' R U' L2 U R' U' L2 U2","B2 D B2 D' R2 B2 U' B2 U R2","y' r L D2 L' U' L D2 L' U r'","y' x L2 D2 L' U' L D2 L' U L' x'","F U2 R' D' R U' R' D R U' F'","y x' R D U R' D' R U' R' D R D' R'","y' x' r2 D2 L' U' L D2 L' U r'","y' R U2 D R D' R' U' R D R' U' D' R'","y l D U R' D' R U' R' D R D' l'","y R' D R U' R' D' R U2 R' D R U' R' D' R","U' r U r' U' r' F r2 U' r' U' r U r' F'","y x' R2 D2 R' U' R D2 R' U R'","y R U R' U R2 D R' U' R D' R' U R' U' R U' R'","x' R' U' R U R' D' R U' R' D U R","y' L2 B2 L' F' L B2 L' F L'","l' D' R D R' U' R D' R' U D R","x R' U D R' D R U' R' D' R D' R","x R' U z' U' R2 z R U' R' z' R2 U2","R2 D R' U2 R D' R' U2 R' F R' F' r U R U' r'","x z' U' L U' R2 U L' U' R2 U2","y' z D U L2 U' R' U L2 U' R D'","y' z D U L2 U' R' U L2 U' R D' z'","y' R L D2 L' U' L D2 L' U R'","y' R D R' U L' D' L U' L' D L R D' R'","y L D L' U R' D' R U' R' D R L D' L'","y' r2 U r2 U' r2 U' D r2 U' r2 U r2 D'","R' U2 R2 U' L' U R' U' L U R' U2 R","y r U2 R' U' R U' r' F R' F' R U2 R U2 R'","x z' R2 U2 R' D' R U2 R' D R'","U' r' F R F' r U2 R' U' R U R' U R U R U2 R' U' R U' R' U R'","x' z2 L' U L' D2 L U' L' D2 L2","y R B F R' F' R B' R' F R F' R'","y' r U r' F' r U R' U' r' F R r U' r'","U' r U R' U' r' F R F' x R' U R D' R' U' R D B","y R2 F2 R' B' R F2 R' B R'","x' U2 B U2 B' R2 U2 F' U2 F R2","R D R' U' R D' R' U2 R D R' U' R D' R'","x R' U R' D2 R U' R' u2 r2 x'","U' r U r' U' r' F r2 U' r' U' r U r' F'","U y2 r U r' U' r' F r2 U' r' U' r U r' F'","y' U R U' R F2 R' U R' U' R2 F2 R2","y2 r' U r' B2 r U' r' B2 r2","y2 r' U L' D2 L U' L' D2 L2","U2 R' D' R U' R' D R U' R' D' R U2 R' D R","R' F x' R' U2 R D' R' U2 R2","B2 R2 B' L' B R2 B' L B'","y F' r U' R2 U z U' z' U' R2 U2","y2 L' B L' F2 L B' L' F2 L2","Lw' U R' D2 R U' R' D2 R Lw","x' R' D R' U2 R D' R' U2 R2 x","y l R D2 R' U' R D2 R' U R'","y2 R' D' R U' R' D R U' R' D' R U2 R' D R","U' R U R' U' R U R D R' U R D' R' U2 R' U R U' R'","y F' L F' R2 F L' F' R2 F2","x' R' U' R U R' D' R U' R' U D R","y' L B L' U L' D' L U' L' D L2 B' L'","Lw' U R' D2 R U' R' D2 R2"]],
@@ -138,18 +138,8 @@ function createPllCase(caseName, category, setup, algorithms) {
 
 export const PLL_CASES = Object.freeze(RAW_PLL_CASES.map((pllCase) => createPllCase(...pllCase)));
 
-export const PLL_CASE_IDS = Object.freeze(PLL_CASES.map(({ id }) => id));
-const PLL_CASE_ID_SET = new Set(PLL_CASE_IDS);
-
-export function sanitizePllCaseSelection(value) {
-    if (!Array.isArray(value)) return [...PLL_CASE_IDS];
-
-    const selected = [...new Set(value
-        .map((id) => String(id ?? '').trim().toLowerCase())
-        .filter((id) => PLL_CASE_ID_SET.has(id)))];
-
-    return selected.length > 0 ? selected : [...PLL_CASE_IDS];
-}
+export { PLL_CASE_IDS };
+export const sanitizePllCaseSelection = (value) => sanitizeTrainerCaseSelection('pll', value);
 
 export function getPllCase(caseId) {
     const normalizedId = String(caseId ?? '').trim().toLowerCase();

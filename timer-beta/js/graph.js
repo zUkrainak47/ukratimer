@@ -1,6 +1,6 @@
-import { formatTime, getEffectiveTime, EventEmitter } from './utils.js?v=2026121203';
-import { settings } from './settings.js?v=2026121203';
-import { buildRollingStatValues, parseGraphStatType } from './stats.js?v=2026121203';
+import { formatTime, getEffectiveTime, EventEmitter } from './utils.js';
+import { settings } from './settings.js';
+import { buildRollingStatValues, parseGraphStatType } from './stats.js';
 
 /**
  * Time trend graph with pan/zoom controls.

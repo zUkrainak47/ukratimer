@@ -1,112 +1,12 @@
-const APP_CACHE_NAME = 'ukratimer-beta-app-v2026121203';
-const RUNTIME_CACHE_NAME = 'ukratimer-beta-runtime-v2026121203';
+const APP_CACHE_NAME = 'ukratimer-beta-app-v__BUILD__';
+const RUNTIME_CACHE_NAME = 'ukratimer-beta-runtime-v__BUILD__';
 const OWN_APP_CACHE_PREFIX = 'ukratimer-beta-app-v';
 const OWN_RUNTIME_CACHE_PREFIX = 'ukratimer-beta-runtime-v';
 const USER_ASSET_CACHE_NAME = 'ukratimer-user-assets-v1';
 const LOCAL_BACKGROUND_UPLOAD_PATH_PREFIX = '/cached-assets/theme-background-upload-';
 const LEGACY_BACKGROUND_UPLOAD_PATH_PREFIX = './cached-assets/theme-background-upload-';
 
-const LOCAL_PRECACHE_PATHS = [
-    './',
-    './index.html',
-    './manifest.webmanifest?v=2026121203',
-    './css/fonts.css?v=2026121203',
-    './css/variables.css?v=2026121203',
-    './css/base.css?v=2026121203',
-    './css/layout.css?v=2026121203',
-    './css/scramble.css?v=2026121203',
-    './css/timer.css?v=2026121203',
-    './css/stats.css?v=2026121203',
-    './css/cube.css?v=2026121203',
-    './css/graph.css?v=2026121203',
-    './css/modal.css?v=2026121203',
-    './css/battle.css?v=2026121203',
-    './css/settings.css?v=2026121203',
-    './js/app.js?v=2026121203',
-    './js/timer.js?v=2026121203',
-    './js/scramble.js?v=2026121203',
-    './js/scramble-type.mjs?v=2026121203',
-    './js/scramblers/scramble-worker.js?v=2026121203',
-    './js/scramblers/cstimer-core.js?v=2026121203',
-    './js/scramblers/cstimer-333.js?v=2026121203',
-    './js/scramblers/cstimer-222.js?v=2026121203',
-    './js/scramblers/cstimer-444.js?v=2026121203',
-    './js/scramblers/cstimer-bigcubes.js?v=2026121203',
-    './js/scramblers/cstimer-pyram.js?v=2026121203',
-    './js/scramblers/cstimer-skewb.js?v=2026121203',
-    './js/scramblers/cstimer-sq1.js?v=2026121203',
-    './js/scramblers/cstimer-util.js?v=2026121203',
-    './js/scramblers/cstimer-fto.js?v=2026121203',
-    './js/pll-cases.js?v=2026121203',
-    './js/oll-cases.js?v=2026121203',
-    './js/trainer-case-ids.js?v=2026121203',
-    './js/trainer-case-picker.js?v=2026121203',
-    './js/trainer-case-svg.js?v=2026121203',
-    './js/cstimer-trainer-cases.js?v=2026121203',
-    './js/worker-trainer-cases.js?v=2026121203',
-    './js/subset-scramblers.js?v=2026121203',
-    './js/session.js?v=2026121203',
-    './js/setting-scopes.js?v=2026121203',
-    './js/settings.js?v=2026121203',
-    './js/stats.js?v=2026121203',
-    './js/modal.js?v=2026121203',
-    './js/time-entry.js?v=2026121203',
-    './js/crypto-aes128.js?v=2026121203',
-    './js/hardware-stackmat.js?v=2026121203',
-    './js/hardware-bluetooth-timer.js?v=2026121203',
-    './js/cube-display.js?v=2026121203',
-    './js/graph.js?v=2026121203',
-    './js/utils.js?v=2026121203',
-    './js/storage-kv.js?v=2026121203',
-    './js/storage.js?v=2026121203',
-    './js/cstimer-trainer-metadata.mjs?v=2026121203',
-    './js/db.js?v=2026121203',
-    './js/distribution.js?v=2026121203',
-    './js/daily-streak-modal.js?v=2026121203',
-    './js/battle.js?v=2026121203',
-    './js/streaks.js?v=2026121203',
-    './js/google-drive-sync.js?v=2026121203',
-    './js/changelog.js?v=2026121203',
-    './resources/comment.svg',
-    './resources/comment-off.svg',
-    './resources/calendar-date.svg',
-    './resources/calendar-date-off.svg',
-    './resources/clock.svg',
-    './resources/legend.svg',
-    './resources/hashtag.svg',
-    './resources/hashtag-full.svg',
-    './resources/settings.svg',
-    './resources/distribution.svg',
-    './resources/distribution-cumulative.svg',
-    './resources/distribution-normal.svg',
-    './resources/fullscreen.svg',
-    './resources/restore.svg',
-    './resources/circle.svg',
-    './resources/compress.svg',
-    './resources/expand.svg',
-    './resources/trending-down.svg',
-    './resources/trash.svg',
-    './resources/search.svg',
-    './resources/camera-video.svg',
-    './resources/camera-video-off.svg',
-    './resources/top-right.svg',
-    './resources/pwa-icon.svg',
-    './resources/pwa-icon-192.png',
-    './resources/pwa-icon-512.png',
-    './resources/pwa-icon-180.png',
-    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhFq3-cXbKDO1w.woff2',
-    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhGq3-cXbKDO1w.woff2',
-    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhLq3-cXbKD.woff2',
-    './resources/fonts/L0x5DF4xlVMF-BfR8bXMIjhPq3-cXbKDO1w.woff2',
-    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa0ZL7W0Q5n-wU.woff2',
-    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa1ZL7W0Q5nw.woff2',
-    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa25L7W0Q5n-wU.woff2',
-    './resources/fonts/UcC73FwrK3iLTeHuS_nVMrMxCp50SjIa2JL7W0Q5n-wU.woff2',
-    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPx3cwgknk-6nFg.woff2',
-    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPx7cwgknk-6nFg.woff2',
-    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2',
-    './resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxTcwgknk-6nFg.woff2',
-];
+const LOCAL_PRECACHE_PATHS = /* precache */ [];
 
 function resolveLocalUrl(path) {
     return new URL(path, self.location).toString();
@@ -117,31 +17,32 @@ function isCacheableResponse(response) {
 }
 
 async function addLocalAssetsToCache(cache) {
-    await cache.addAll(LOCAL_PRECACHE_PATHS);
+    const requests = LOCAL_PRECACHE_PATHS.map(path => new Request(resolveLocalUrl(path), { cache: 'reload' }));
+    // A non-atomic deployment can temporarily serve a different release's HTML.
+    // Refuse to install until this worker and its shell agree.
+    await cache.addAll(requests);
+    const shell = await cache.match(resolveLocalUrl('./index.html'));
+    const id = APP_CACHE_NAME.slice(OWN_APP_CACHE_PREFIX.length);
+    if (!shell || !(await shell.text()).includes(`name="ukra-build" content="${id}"`)) {
+        throw new Error('Mismatched beta shell');
+    }
 }
 
-async function networkFirstNavigation(request) {
+// Serve one installed shell until the user accepts an update. The registration
+// check still fetches sw.js independently on navigation.
+async function installedNavigation(request) {
     const cache = await caches.open(APP_CACHE_NAME);
-
-    try {
-        const response = await fetch(request);
-        if (isCacheableResponse(response)) {
-            await cache.put(request, response.clone());
-        }
-        return response;
-    } catch (error) {
-        return (
-            await cache.match(request)
-            || await cache.match(resolveLocalUrl('./'))
-            || await cache.match(resolveLocalUrl('./index.html'))
-            || await caches.match(request)
-        );
-    }
+    return await cache.match(resolveLocalUrl('./index.html'))
+        || await cache.match(resolveLocalUrl('./'))
+        || fetch(request);
 }
 
 async function cacheFirst(request, cacheName) {
     const cache = await caches.open(cacheName);
-    const cached = await cache.match(request) || await caches.match(request);
+    // Precache fetches lack the Origin header sent by module and font requests.
+    // These are static same-origin files even when the host sets Vary: Origin.
+    const options = request.url.startsWith(resolveLocalUrl('./')) ? { ignoreVary: true } : {};
+    const cached = await cache.match(request, options) || await caches.match(request, options);
     if (cached) {
         return cached;
     }
@@ -227,7 +128,7 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(request.url);
 
     if (request.mode === 'navigate') {
-        event.respondWith(networkFirstNavigation(request));
+        event.respondWith(installedNavigation(request));
         return;
     }
 

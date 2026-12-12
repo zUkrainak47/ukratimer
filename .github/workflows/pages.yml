@@ -1,0 +1,73 @@
+name: Verify and publish site
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, codex/beta-refactor]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: site-verify-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '>=24.15.0 <25'
+          cache: npm
+          cache-dependency-path: timer-beta/package-lock.json
+      - run: npm ci
+        working-directory: timer-beta
+      - run: npx playwright install --with-deps chromium
+        working-directory: timer-beta
+      - run: node --test tests/*.test.mjs
+      - run: npm run verify
+        working-directory: timer-beta
+      - name: Stage and verify the combined website
+        run: |
+          node scripts/site.mjs
+          node --test scripts/site.test.mjs
+          node timer-beta/scripts/site-smoke.mjs
+      - name: Package the verified site
+        if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
+        with:
+          path: _site
+
+  deploy:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    steps:
+      - name: Refuse superseded builds and old reruns
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "::error::This build is no longer the tip of main. Check the latest main run."
+            exit 1
+          fi
+      - uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+        id: deployment

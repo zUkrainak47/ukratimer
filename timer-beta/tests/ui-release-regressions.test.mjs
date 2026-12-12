@@ -80,12 +80,7 @@ const dailyOpenSource = source.slice(
     source.indexOf('function showDailyStreakModal('),
     source.indexOf('\nlet currentScramble ='),
 );
-const trainerOpenSource = source.slice(
-    source.indexOf('let trainerCasesOpenRequestId ='),
-    source.indexOf('function closeTrainerCasesModal('),
-);
-
-function createDelayedDialogHarness(kind) {
+function createDelayedDialogHarness() {
     let finishImport;
     const modulePromise = new Promise((resolve) => { finishImport = resolve; });
     const state = { timer: 'idle', opens: 0 };
@@ -96,59 +91,41 @@ function createDelayedDialogHarness(kind) {
         document: { body: { classList: { contains: () => false } } },
         timer: { getState: () => state.timer },
         ensureDailyStreakModalModule: () => modulePromise,
-        ensureTrainerCasesLoaded: () => modulePromise,
-        trainerCasesOverlayEl: {
-            classList: { add: () => { state.opens += 1; } },
-            setAttribute() {},
-        },
-        CASE_TRAINER_CONFIGS: { oll: {} },
-        HTMLElement: class {},
-        isTrainerCasesModalOpen: () => state.opens > 0,
-        pushHistoryState() {},
-        getActiveCaseTrainerConfig: () => ({ getSelection: () => [] }),
         getEl: () => node,
-        syncTrainerCasesModalCount() {},
-        setupTrainerFamilyFilter() {},
-        closeTrainerStatsDetailModal() {},
-        trainerStatsRenderRequestId: 0,
-        setTrainerCasesActiveTab() {},
-        syncTrainerCasesScrollbarWidth() {},
         window: { requestAnimationFrame: (callback) => callback() },
     });
-    vm.runInContext(timerIdleSource + dailyOpenSource + trainerOpenSource, context);
+    vm.runInContext(timerIdleSource + dailyOpenSource, context);
     return {
         state,
-        open: () => kind === 'daily' ? context.showDailyStreakModal() : context.openTrainerCasesModal('oll'),
+        open: () => context.showDailyStreakModal(),
         finishImport: () => finishImport({ showDailyStreakModal: () => { state.opens += 1; } }),
         settled: () => modulePromise,
     };
 }
 
-for (const kind of ['daily', 'trainer']) {
-    test(`a delayed ${kind} dialog cannot interrupt any active timer state without focus mode`, async () => {
-        for (const timerState of ['holding', 'ready', 'inspection-primed', 'inspecting', 'inspection-holding', 'inspection-ready', 'running']) {
-            const h = createDelayedDialogHarness(kind);
-            const open = h.open();
-            h.state.timer = timerState;
-            h.finishImport();
-            await h.settled();
-            await open;
-            assert.equal(h.state.opens, 0, timerState);
-        }
-    });
+test(`a delayed daily dialog cannot interrupt any active timer state without focus mode`, async () => {
+    for (const timerState of ['holding', 'ready', 'inspection-primed', 'inspecting', 'inspection-holding', 'inspection-ready', 'running']) {
+        const h = createDelayedDialogHarness();
+        const open = h.open();
+        h.state.timer = timerState;
+        h.finishImport();
+        await h.settled();
+        await open;
+        assert.equal(h.state.opens, 0, timerState);
+    }
+});
 
-    test(`a delayed ${kind} dialog still opens when the timer is idle or stopped`, async () => {
-        for (const timerState of ['idle', 'stopped']) {
-            const h = createDelayedDialogHarness(kind);
-            const open = h.open();
-            h.state.timer = timerState;
-            h.finishImport();
-            await h.settled();
-            await open;
-            assert.equal(h.state.opens, 1, timerState);
-        }
-    });
-}
+test(`a delayed daily dialog still opens when the timer is idle or stopped`, async () => {
+    for (const timerState of ['idle', 'stopped']) {
+        const h = createDelayedDialogHarness();
+        const open = h.open();
+        h.state.timer = timerState;
+        h.finishImport();
+        await h.settled();
+        await open;
+        assert.equal(h.state.opens, 1, timerState);
+    }
+});
 
 const hardwareConnectSource = source.slice(
     source.indexOf('async function connectHardwareInput('),

@@ -46,8 +46,10 @@ export function load(key, defaultValue = null) {
 export function save(key, data) {
     try {
         localStorage.setItem(STORAGE_PREFIX + key, JSON.stringify(data));
+        return true;
     } catch (e) {
         console.error(`Failed to save ${key}:`, e);
+        return false;
     }
 }
 

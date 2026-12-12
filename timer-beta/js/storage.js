@@ -1,4 +1,5 @@
-import * as db from './db.js?v=2026121203';
+import { trainerIds, validCaseIds, selectionKeys, TRAINER_SCRAMBLE_TYPES, SCRAMBLE_TYPE_TRAINERS } from '../src/domain/trainers.ts';
+import * as db from './db.js';
 import {
     STORAGE_PREFIX,
     load,
@@ -6,13 +7,13 @@ import {
     remove,
     registerBeforeDataExportHook,
     runBeforeDataExportHooks as _runBeforeDataExportHooks,
-} from './storage-kv.js?v=2026121203';
+} from './storage-kv.js';
 import {
     SETTING_SCOPE_GLOBAL,
     SETTING_SCOPE_SESSION,
     SUMMARY_STATS_SCOPE_SETTING_KEYS,
     normalizeSettingScopes,
-} from './setting-scopes.js?v=2026121203';
+} from '../src/domain/settings.ts';
 import {
     buildCsTimerTrainerCaseMetadata,
     buildCsTimerSolveScrambleTypes,
@@ -22,7 +23,7 @@ import {
     resolveCsTimerTrainerSelections,
     resolveCsTimerTrainerCaseMetadata,
     resolveCsTimerSolveScrambleTypes,
-} from './cstimer-trainer-metadata.mjs?v=2026121203';
+} from '../src/infrastructure/csTimer.ts';
 
 export { load, save, remove, registerBeforeDataExportHook };
 
@@ -40,17 +41,11 @@ const BACKUP_LOCAL_STORAGE_KEYS = Object.freeze([
     'settings',
     'activeSessionId',
     'scrambleType',
-    'pllCaseSelection',
-    'ollCaseSelection',
-    'cmllCaseSelection',
-    'zbllCaseSelection',
+    ...selectionKeys,
 ]);
 const BACKUP_LOCAL_STORAGE_KEY_SET = new Set(BACKUP_LOCAL_STORAGE_KEYS);
 const MERGE_PERSISTENT_BACKUP_KEYS = new Set([
-    'pllCaseSelection',
-    'ollCaseSelection',
-    'cmllCaseSelection',
-    'zbllCaseSelection',
+    ...selectionKeys,
 ]);
 const IMPORT_PROGRESS_YIELD_INTERVAL = 10000;
 const LOCAL_ONLY_SETTING_KEYS = new Set(['zenMode']);
@@ -331,6 +326,12 @@ function _applyImportedBackupValues(data, {
 
     for (const [key, value] of Object.entries(data || {})) {
         if (key === 'version' || key === 'sessions' || !BACKUP_LOCAL_STORAGE_KEY_SET.has(key)) continue;
+        const trainer = trainerIds.find(id => key === id + 'CaseSelection');
+        if (trainer) {
+            const ids = validCaseIds(trainer, value);
+            if (ids.length) nextValues.set(key, ids);
+            continue;
+        }
         nextValues.set(
             key,
             key === 'settings'
@@ -1814,11 +1815,8 @@ const CSTIMER_SCRAMBLE_TYPE_TO_INTERNAL = Object.freeze({
     pyrso: 'pyram',
     mgmp: 'minx',
     clkwca: 'clock',
-    pll: 'pll',
-    oll: 'll',
+    ...TRAINER_SCRAMBLE_TYPES,
     lsll2: 'lsll',
-    zbll: 'zbll',
-    cmll: 'cmll',
 });
 const INTERNAL_SCRAMBLE_TYPE_TO_CSTIMER = Object.freeze({
     '222': '222so',
@@ -1832,11 +1830,8 @@ const INTERNAL_SCRAMBLE_TYPE_TO_CSTIMER = Object.freeze({
     pyram: 'pyrso',
     minx: 'mgmp',
     clock: 'clkwca',
-    pll: 'pll',
-    ll: 'oll',
+    ...SCRAMBLE_TYPE_TRAINERS,
     lsll: 'lsll2',
-    zbll: 'zbll',
-    cmll: 'cmll',
 });
 const CSTIMER_IMPORT_SETTING_DEFAULTS = Object.freeze({
     inspectionTime: 'off',
@@ -3095,10 +3090,7 @@ export async function exportCsTimer() {
     const metadataSettings = _buildCsTimerMetadataSettings(storedSettingsData);
     const metadataSessions = [];
     const metadataTrainerSelections = buildCsTimerTrainerSelections({
-        ollCaseSelection: load('ollCaseSelection', []),
-        pllCaseSelection: load('pllCaseSelection', []),
-        cmllCaseSelection: load('cmllCaseSelection', []),
-        zbllCaseSelection: load('zbllCaseSelection', []),
+        ...Object.fromEntries(selectionKeys.map(key => [key, load(key, [])])),
     });
     const activeCsScrambleType = _mapInternalScrambleTypeToCsTimer(activeSession?.scrambleType || '333');
 
