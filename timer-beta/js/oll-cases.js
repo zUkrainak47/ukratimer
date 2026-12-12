@@ -1,3 +1,5 @@
+import { pickTrainerCaseId } from './trainer-case-picker.js?v=2026121203';
+
 /**
  * OLL case catalogue generated from OLL_algorithms_deduplicated.xlsx.
  *
@@ -370,7 +372,7 @@ export function getOllCase(caseId) {
 
 export function createOllCaseScramble(allowedCaseIds = OLL_CASE_IDS, random = Math.random) {
     const selectedIds = sanitizeOllCaseSelection(allowedCaseIds);
-    const caseId = selectedIds[randomIndex(selectedIds.length, random)];
+    const caseId = pickTrainerCaseId(selectedIds, random);
     const ollCase = getOllCase(caseId) || OLL_CASES[0];
 
     return {

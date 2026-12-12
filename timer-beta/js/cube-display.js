@@ -1730,6 +1730,7 @@ export function drawCube(canvas, cube) {
 function getLastLayerPreviewColor(theme, sticker, greyNonYellow = false) {
     // Trainer diagrams conventionally show yellow on top, while algorithms
     // are still applied to the regular U face in the cube model.
+    if (sticker === -1) return '#424242';
     if (greyNonYellow && sticker !== U) return '#424242';
     if (sticker === U) return theme.colors[D];
     if (sticker === D) return theme.colors[U];
@@ -1784,6 +1785,22 @@ function drawLastLayerStrip(ctx, theme, stickers, x, y, width, height, isHorizon
     }
 }
 
+/** Shared geometry for canvas and SVG trainer diagrams. */
+export function getLastLayerPreviewLayout(width, height) {
+    const margin = Math.max(3, Math.min(width, height) * 0.055);
+    const available = Math.max(0, Math.min(width, height) - (margin * 2));
+    const cellSize = available / 3.58;
+    const faceSize = cellSize * 3;
+    const stripSize = cellSize * 0.29;
+    const totalSize = faceSize + (stripSize * 2);
+    const faceX = ((width - totalSize) / 2) + stripSize;
+    const faceY = ((height - totalSize) / 2) + stripSize;
+    const outlineWidth = Math.max(1.5, cellSize * 0.065);
+    const faceRadius = cellSize * 0.11;
+    const stripRadius = cellSize * 0.12;
+    return { cellSize, faceSize, stripSize, faceX, faceY, outlineWidth, faceRadius, stripRadius };
+}
+
 /** Draw a PLL/OLL-style U-face diagram with the adjacent side stickers. */
 export function drawLastLayerTopView(canvas, cube, { greyNonYellow = false } = {}) {
     const ctx = canvas.getContext('2d');
@@ -1793,17 +1810,7 @@ export function drawLastLayerTopView(canvas, cube, { greyNonYellow = false } = {
     ctx.clearRect(0, 0, w, h);
     if (!Array.isArray(cube) || cube.length < 6 || cube.some((face) => !Array.isArray(face) || face.length < 9)) return;
 
-    const margin = Math.max(3, Math.min(w, h) * 0.055);
-    const available = Math.max(0, Math.min(w, h) - (margin * 2));
-    const cellSize = available / 3.58;
-    const faceSize = cellSize * 3;
-    const stripSize = cellSize * 0.29;
-    const totalSize = faceSize + (stripSize * 2);
-    const faceX = ((w - totalSize) / 2) + stripSize;
-    const faceY = ((h - totalSize) / 2) + stripSize;
-    const outlineWidth = Math.max(1.5, cellSize * 0.065);
-    const faceRadius = cellSize * 0.11;
-    const stripRadius = cellSize * 0.12;
+    const { cellSize, faceSize, stripSize, faceX, faceY, outlineWidth, faceRadius, stripRadius } = getLastLayerPreviewLayout(w, h);
 
     ctx.save();
     ctx.lineJoin = 'round';
@@ -1857,6 +1864,24 @@ export function drawLastLayerTopView(canvas, cube, { greyNonYellow = false } = {
     ctx.restore();
 }
 
+/** Convert csTimer's 21 facelets (U, F, R, B, L) for the shared trainer renderer.
+ * D in csTimer's yellow-top diagrams corresponds to U in our cube model.
+ * Its yellow-top palette also swaps R/L; map those back to our model.
+ * G is its neutral/ignored sticker colour, used for CMLL edges.
+ */
+export function lastLayerFaceletsToCube(facelets) {
+    if (typeof facelets !== 'string' || facelets.length !== 21 || /[^URFDLBG]/.test(facelets)) {
+        throw new Error('Invalid last-layer preview facelets.');
+    }
+    const colors = { D: U, U: D, R: L, L: R, F, B, G: -1 };
+    const cube = Array.from({ length: 6 }, (_, face) => Array(9).fill(face));
+    cube[U] = [...facelets.slice(0, 9)].map((color) => colors[color]);
+    [F, R, B, L].forEach((face, index) => {
+        cube[face].splice(0, 3, ...[...facelets.slice(9 + index * 3, 12 + index * 3)].map((color) => colors[color]));
+    });
+    return cube;
+}
+
 export function updateLastLayerTopView(canvas, scramble, options) {
     const didSync = syncCanvasToDisplaySize(canvas);
     if (!didSync) return;
@@ -1864,7 +1889,7 @@ export function updateLastLayerTopView(canvas, scramble, options) {
     const ctx = canvas.getContext('2d');
     const pixelRatio = getCanvasPixelRatio();
     ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-    drawLastLayerTopView(canvas, applyScramble(scramble), options);
+    drawLastLayerTopView(canvas, options?.previewFace ? lastLayerFaceletsToCube(options.previewFace) : applyScramble(scramble), options);
 }
 
 function tracePolygon(ctx, points) {

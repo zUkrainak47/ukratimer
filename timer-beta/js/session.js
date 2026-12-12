@@ -1,8 +1,8 @@
-import * as db from './db.js?v=2026121001';
-import { load, registerBeforeDataExportHook, save } from './storage-kv.js?v=2026121001';
-import { generateId, EventEmitter, getStartOfToday, getStartOfWeek, getStartOfMonth, normalizePhaseCount, parseCustomStatsFilter } from './utils.js?v=2026121001';
-import { settings, SETTING_SCOPE_GLOBAL } from './settings.js?v=2026121001';
-import { SCRAMBLE_TYPE_OPTIONS } from './scramble.js?v=2026121001';
+import * as db from './db.js?v=2026121203';
+import { load, registerBeforeDataExportHook, save } from './storage-kv.js?v=2026121203';
+import { generateId, EventEmitter, getStartOfToday, getStartOfWeek, getStartOfMonth, normalizePhaseCount, parseCustomStatsFilter } from './utils.js?v=2026121203';
+import { settings, SETTING_SCOPE_GLOBAL } from './settings.js?v=2026121203';
+import { SCRAMBLE_TYPE_OPTIONS } from './scramble.js?v=2026121203';
 
 const DEFAULT_SCRAMBLE_TYPE = '333';
 const LEGACY_SCRAMBLE_TYPE_STORAGE_KEY = 'scrambleType';
@@ -996,7 +996,7 @@ class SessionManager extends EventEmitter {
         }
         const trainerId = String(trainerCase?.trainerId ?? '').trim().toLowerCase();
         const caseId = String(trainerCase?.caseId ?? '').trim().toLowerCase();
-        if ((trainerId === 'oll' || trainerId === 'pll') && caseId) {
+        if (['oll', 'pll', 'cmll', 'zbll'].includes(trainerId) && caseId) {
             solve.trainerCase = {
                 trainerId,
                 caseId,

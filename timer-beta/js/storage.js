@@ -1,4 +1,4 @@
-import * as db from './db.js?v=2026121001';
+import * as db from './db.js?v=2026121203';
 import {
     STORAGE_PREFIX,
     load,
@@ -6,21 +6,23 @@ import {
     remove,
     registerBeforeDataExportHook,
     runBeforeDataExportHooks as _runBeforeDataExportHooks,
-} from './storage-kv.js?v=2026121001';
+} from './storage-kv.js?v=2026121203';
 import {
     SETTING_SCOPE_GLOBAL,
     SETTING_SCOPE_SESSION,
     SUMMARY_STATS_SCOPE_SETTING_KEYS,
     normalizeSettingScopes,
-} from './setting-scopes.js?v=2026121001';
+} from './setting-scopes.js?v=2026121203';
 import {
     buildCsTimerTrainerCaseMetadata,
     buildCsTimerSolveScrambleTypes,
     buildCsTimerTrainerSelections,
+    buildCsTimerScrambleFilter,
     normalizeCsTimerTrainerSelections,
+    resolveCsTimerTrainerSelections,
     resolveCsTimerTrainerCaseMetadata,
     resolveCsTimerSolveScrambleTypes,
-} from './cstimer-trainer-metadata.mjs?v=2026121001';
+} from './cstimer-trainer-metadata.mjs?v=2026121203';
 
 export { load, save, remove, registerBeforeDataExportHook };
 
@@ -40,11 +42,15 @@ const BACKUP_LOCAL_STORAGE_KEYS = Object.freeze([
     'scrambleType',
     'pllCaseSelection',
     'ollCaseSelection',
+    'cmllCaseSelection',
+    'zbllCaseSelection',
 ]);
 const BACKUP_LOCAL_STORAGE_KEY_SET = new Set(BACKUP_LOCAL_STORAGE_KEYS);
 const MERGE_PERSISTENT_BACKUP_KEYS = new Set([
     'pllCaseSelection',
     'ollCaseSelection',
+    'cmllCaseSelection',
+    'zbllCaseSelection',
 ]);
 const IMPORT_PROGRESS_YIELD_INTERVAL = 10000;
 const LOCAL_ONLY_SETTING_KEYS = new Set(['zenMode']);
@@ -1795,7 +1801,7 @@ export async function importSessionCsv(text, { mode = IMPORT_MODE_REWRITE, onPro
 // ──── csTimer Format Conversion ────
 
 const UKRA_TIMER_CSTIMER_META_KEY = 'ukraTimerMeta';
-const UKRA_TIMER_CSTIMER_META_VERSION = 4;
+const UKRA_TIMER_CSTIMER_META_VERSION = 5;
 const UKRA_TIMER_CSTIMER_SESSION_META_ID_KEY = 'ukraTimerSessionId';
 const CSTIMER_SCRAMBLE_TYPE_TO_INTERNAL = Object.freeze({
     '222so': '222',
@@ -1812,6 +1818,7 @@ const CSTIMER_SCRAMBLE_TYPE_TO_INTERNAL = Object.freeze({
     oll: 'll',
     lsll2: 'lsll',
     zbll: 'zbll',
+    cmll: 'cmll',
 });
 const INTERNAL_SCRAMBLE_TYPE_TO_CSTIMER = Object.freeze({
     '222': '222so',
@@ -1829,6 +1836,7 @@ const INTERNAL_SCRAMBLE_TYPE_TO_CSTIMER = Object.freeze({
     ll: 'oll',
     lsll: 'lsll2',
     zbll: 'zbll',
+    cmll: 'cmll',
 });
 const CSTIMER_IMPORT_SETTING_DEFAULTS = Object.freeze({
     inspectionTime: 'off',
@@ -1847,12 +1855,6 @@ const CSTIMER_IMPORT_SETTING_DEFAULTS = Object.freeze({
     mainStatsSource: 'time',
     solvesTableStat1: 'ao5',
     solvesTableStat2: 'ao12',
-});
-const CSTIMER_TRAINING_FILTER_LENGTHS = Object.freeze({
-    pll: 21,
-    oll: 58,
-    lsll2: 42,
-    zbll: 493,
 });
 const CSTIMER_EXPORT_SETTING_DEFAULTS = Object.freeze({
     inspectionTime: 'off',
@@ -2144,17 +2146,6 @@ function _mapInternalScrambleTypeToCsTimer(type) {
     return _hasOwn(INTERNAL_SCRAMBLE_TYPE_TO_CSTIMER, normalized)
         ? INTERNAL_SCRAMBLE_TYPE_TO_CSTIMER[normalized]
         : null;
-}
-
-function _buildCsTimerScrambleFilter(csType) {
-    if (!csType) return null;
-
-    const caseCount = CSTIMER_TRAINING_FILTER_LENGTHS[csType];
-    if (caseCount) {
-        return [csType, Array(caseCount).fill(1)];
-    }
-
-    return [csType, null];
 }
 
 function _mapRollingStatTokenToCsTimer(token) {
@@ -2727,7 +2718,6 @@ export async function importCsTimer(csData, { mode = IMPORT_MODE_REWRITE, onProg
     if (sessionCount <= 0) return;
 
     const hasGlobalScrambleType = _hasOwn(properties, 'scrType');
-    const globalActiveScrambleType = _mapCsTimerScrambleTypeToInternal(properties.scrType);
     const hasGlobalPhaseCount = _hasOwn(properties, 'phases');
     const globalStatsSource = _hasOwn(properties, 'statsrc')
         ? _mapCsTimerStatsSourceToInternal(properties.statsrc)
@@ -2741,7 +2731,10 @@ export async function importCsTimer(csData, { mode = IMPORT_MODE_REWRITE, onProg
         _stripCsTimerCompatibleSettingScopes(metadataSettings.settingScopes),
     );
     const metadataSessions = Array.isArray(metadata?.sessions) ? metadata.sessions : [];
-    const metadataTrainerSelections = normalizeCsTimerTrainerSelections(metadata?.trainerSelections);
+    // Session options override global defaults independently. Validate the
+    // filter against the same native type used to open the active session.
+    const activeOpt = sessionMeta[activeSessionSlot]?.opt;
+    const activeCsScrambleType = _hasOwn(activeOpt, 'scrType') ? activeOpt.scrType : properties.scrType;
     const metadataSessionResolver = _buildUkraTimerCsTimerMetadataSessionResolver(metadataSessions);
     const importedSessions = [];
 
@@ -2759,7 +2752,6 @@ export async function importCsTimer(csData, { mode = IMPORT_MODE_REWRITE, onProg
         }
         const sessionId = `${_genId()}${slot}`;
         const name = meta.name != null ? String(meta.name) : `Session ${slot}`;
-        const mappedScrambleType = _mapCsTimerScrambleTypeToInternal(opt.scrType);
         const nativeOpt = {
             ...(slot === activeSessionSlot && !_hasOwn(opt, 'phases') && hasGlobalPhaseCount
                 ? { phases: properties.phases }
@@ -2767,9 +2759,9 @@ export async function importCsTimer(csData, { mode = IMPORT_MODE_REWRITE, onProg
             ...opt,
         };
         const hasNativeScrambleType = _hasOwn(opt, 'scrType') || (slot === activeSessionSlot && hasGlobalScrambleType);
-        const scrambleType = slot === activeSessionSlot && !_hasOwn(opt, 'scrType')
-            ? globalActiveScrambleType
-            : mappedScrambleType;
+        const scrambleType = _mapCsTimerScrambleTypeToInternal(
+            slot === activeSessionSlot ? activeCsScrambleType : opt.scrType,
+        );
         const rank = Number.isFinite(meta?.rank) ? Number(meta.rank) : slot;
 
         importedSessions.push({
@@ -2789,6 +2781,10 @@ export async function importCsTimer(csData, { mode = IMPORT_MODE_REWRITE, onProg
         });
     }
 
+    const trainerSelections = resolveCsTimerTrainerSelections(
+        metadata, activeOpt?.scrFlt ?? properties.scrFlt, activeCsScrambleType,
+        importedSessions.filter(({ slot }) => slot !== activeSessionSlot).map(({ opt }) => opt),
+    );
     importedSessions.sort((left, right) => {
         if (left.rank !== right.rank) return left.rank - right.rank;
         return left.slot - right.slot;
@@ -3063,7 +3059,7 @@ export async function importCsTimer(csData, { mode = IMPORT_MODE_REWRITE, onProg
     save('activeSessionId', activeImportedSessionId);
     save('scrambleType', activeImportedScrambleType);
     save('settings', newSettings);
-    Object.entries(metadataTrainerSelections).forEach(([key, selection]) => save(key, selection));
+    Object.entries(trainerSelections).forEach(([key, selection]) => save(key, selection));
 
     _reportImportProgress(onProgress, {
         source: 'cstimer',
@@ -3101,6 +3097,8 @@ export async function exportCsTimer() {
     const metadataTrainerSelections = buildCsTimerTrainerSelections({
         ollCaseSelection: load('ollCaseSelection', []),
         pllCaseSelection: load('pllCaseSelection', []),
+        cmllCaseSelection: load('cmllCaseSelection', []),
+        zbllCaseSelection: load('zbllCaseSelection', []),
     });
     const activeCsScrambleType = _mapInternalScrambleTypeToCsTimer(activeSession?.scrambleType || '333');
 
@@ -3148,15 +3146,17 @@ export async function exportCsTimer() {
             ];
         });
 
+        const scrType = _mapInternalScrambleTypeToCsTimer(session.scrambleType || '333');
+        // Keep the active filter in properties only, so subsequent edits there
+        // aren't shadowed by a stale session override.
+        const sessionFilter = i !== activeSessionIndex && metadataTrainerSelections[`${scrType}CaseSelection`]
+            ? buildCsTimerScrambleFilter(scrType, metadataTrainerSelections)
+            : null;
         sessionMeta[String(num)] = {
             name: session.name || `Session ${num}`,
             opt: {
-                ...(activeCsScrambleType && session.id === activeSession?.id
-                    ? { ...(session.scrambleType === '333' ? {} : { scrType: activeCsScrambleType }) }
-                    : (() => {
-                        const csScrambleType = _mapInternalScrambleTypeToCsTimer(session.scrambleType || '333');
-                        return csScrambleType ? { scrType: csScrambleType } : {};
-                    })()),
+                ...(scrType ? { scrType } : {}),
+                ...(sessionFilter ? { scrFlt: JSON.stringify(sessionFilter) } : {}),
                 ...(sessionPhaseCount > 1 ? { phases: sessionPhaseCount } : {}),
                 ..._buildCsTimerSessionScopedOptProperties(settingScopes, effectiveSessionSettings),
             },
@@ -3165,7 +3165,7 @@ export async function exportCsTimer() {
         };
     });
 
-    const activeScrambleFilter = _buildCsTimerScrambleFilter(activeCsScrambleType);
+    const activeScrambleFilter = buildCsTimerScrambleFilter(activeCsScrambleType, metadataTrainerSelections);
 
     csData.properties = {
         sessionData: JSON.stringify(sessionMeta),
@@ -3187,7 +3187,7 @@ export async function exportCsTimer() {
         ...(activeCsScrambleType ? {
             scrType: activeCsScrambleType,
             scrFlt: JSON.stringify(activeScrambleFilter),
-            ...(CSTIMER_TRAINING_FILTER_LENGTHS[activeCsScrambleType] ? { isTrainScr: true } : {}),
+            ...(activeScrambleFilter[1] ? { isTrainScr: true } : {}),
         } : {}),
         [UKRA_TIMER_CSTIMER_META_KEY]: _getUkraTimerCsTimerMetaPayload(
             metadataSettings,

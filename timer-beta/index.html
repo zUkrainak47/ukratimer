@@ -22,7 +22,7 @@
   <!-- <meta name="battle-server-url" content="http://localhost:8081/battle"> -->
   <title>UkraTimer</title>
 
-  <link rel="manifest" href="manifest.webmanifest?v=2026121001">
+  <link rel="manifest" href="manifest.webmanifest?v=2026121203">
   <link rel="apple-touch-icon" href="resources/pwa-icon-180.png">
 
   <!-- Fonts (only critical above-the-fold Latin subsets; unversioned to match fonts.css and SW cache) -->
@@ -31,7 +31,7 @@
   <link rel="preload"
     href="resources/fonts/tDbv2o-flEEny0FZhsfKu5WU4zr3E_BX0PnT8RD8yKwBNntkaToggR7BYRbKPxDcwgknk-4.woff2"
     as="font" type="font/woff2" crossorigin>
-  <link rel="stylesheet" href="css/fonts.css?v=2026121001">
+  <link rel="stylesheet" href="css/fonts.css?v=2026121203">
 
   <!-- Favicon -->
   <link rel="icon" href="resources/pwa-icon.svg" type="image/svg+xml">
@@ -64,7 +64,7 @@
       } catch (_e) {}
       if (!hasCached && workerTypes.has(type)) {
         try {
-          const worker = new Worker('js/scramblers/scramble-worker.js?v=2026121001');
+          const worker = new Worker('js/scramblers/scramble-worker.js?v=2026121203');
           const clearFailedBootWorker = () => {
             try { worker.terminate(); } catch (_e) {}
             if (window.__ukraScrambleWorker === worker) {
@@ -82,7 +82,7 @@
   </script>
 
   <!-- Critical entry module preload -->
-  <link rel="modulepreload" href="js/app.js?v=2026121001">
+  <link rel="modulepreload" href="js/app.js?v=2026121203">
 
   <!-- Keep inactive overlays hidden during initial rendering -->
   <style>
@@ -97,17 +97,17 @@
   </style>
 
   <!-- Styles -->
-  <link rel="stylesheet" href="css/variables.css?v=2026121001">
-  <link rel="stylesheet" href="css/base.css?v=2026121001">
-  <link rel="stylesheet" href="css/layout.css?v=2026121001">
-  <link rel="stylesheet" href="css/scramble.css?v=2026121001">
-  <link rel="stylesheet" href="css/timer.css?v=2026121001">
-  <link rel="stylesheet" href="css/stats.css?v=2026121001">
-  <link rel="stylesheet" href="css/cube.css?v=2026121001">
-  <link rel="stylesheet" href="css/graph.css?v=2026121001">
-  <link rel="stylesheet" href="css/modal.css?v=2026121001">
-  <link rel="stylesheet" href="css/battle.css?v=2026121001">
-  <link rel="stylesheet" href="css/settings.css?v=2026121001">
+  <link rel="stylesheet" href="css/variables.css?v=2026121203">
+  <link rel="stylesheet" href="css/base.css?v=2026121203">
+  <link rel="stylesheet" href="css/layout.css?v=2026121203">
+  <link rel="stylesheet" href="css/scramble.css?v=2026121203">
+  <link rel="stylesheet" href="css/timer.css?v=2026121203">
+  <link rel="stylesheet" href="css/stats.css?v=2026121203">
+  <link rel="stylesheet" href="css/cube.css?v=2026121203">
+  <link rel="stylesheet" href="css/graph.css?v=2026121203">
+  <link rel="stylesheet" href="css/modal.css?v=2026121203">
+  <link rel="stylesheet" href="css/battle.css?v=2026121203">
+  <link rel="stylesheet" href="css/settings.css?v=2026121203">
 </head>
 
 <body>
@@ -1259,6 +1259,10 @@
       </div>
       <div class="modal-body trainer-cases-modal-body">
         <p id="trainer-cases-summary" class="trainer-cases-summary"></p>
+        <label id="trainer-family-filter" class="trainer-family-filter" hidden>
+          Case family
+          <select id="trainer-family-select" aria-label="Case family"></select>
+        </label>
         <div class="trainer-cases-tabs" role="tablist" aria-label="Trainer sections">
           <button id="trainer-cases-tab-cases" class="trainer-cases-tab active" type="button" role="tab"
             aria-selected="true" aria-controls="trainer-cases-panel-cases">Cases</button>
@@ -1269,7 +1273,7 @@
         <div id="trainer-cases-panel-cases" class="trainer-cases-tab-panel active" role="tabpanel"
           aria-labelledby="trainer-cases-tab-cases">
           <div id="trainer-cases-grid" class="trainer-cases-grid"></div>
-          <p id="trainer-cases-validation" class="trainer-cases-validation" role="status" aria-live="polite"></p>
+          <p id="trainer-cases-selection-hint" class="trainer-cases-selection-hint" role="status" aria-live="polite"></p>
           <div class="trainer-cases-actions" aria-label="Case selection actions">
             <div class="trainer-cases-bulk-actions">
               <button id="trainer-cases-select-all" class="btn settings-action-btn" type="button">Select all</button>
@@ -1311,7 +1315,7 @@
             aria-label="Close case statistics">✕</button>
         </div>
         <div class="trainer-stats-detail-heading">
-          <canvas id="trainer-stats-detail-preview" class="trainer-stats-detail-preview" aria-hidden="true"></canvas>
+          <div id="trainer-stats-detail-preview" class="trainer-stats-detail-preview" aria-hidden="true"></div>
           <p id="trainer-stats-detail-summary"></p>
         </div>
         <div id="trainer-stats-detail" class="modal-body trainer-stats-detail">
@@ -2056,7 +2060,7 @@
   </script>
 
   <!-- App Script -->
-  <script type="module" src="js/app.js?v=2026121001" fetchpriority="high"></script>
+  <script type="module" src="js/app.js?v=2026121203" fetchpriority="high"></script>
 </body>
 
 </html>

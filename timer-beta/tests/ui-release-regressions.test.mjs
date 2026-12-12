@@ -108,6 +108,7 @@ function createDelayedDialogHarness(kind) {
         getActiveCaseTrainerConfig: () => ({ getSelection: () => [] }),
         getEl: () => node,
         syncTrainerCasesModalCount() {},
+        setupTrainerFamilyFilter() {},
         closeTrainerStatsDetailModal() {},
         trainerStatsRenderRequestId: 0,
         setTrainerCasesActiveTab() {},

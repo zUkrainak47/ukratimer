@@ -195,11 +195,19 @@ function ensureTypeLoaded(type) {
     return config;
 }
 
-function generateSingle(type) {
+function generateSingle(type, caseIndex) {
     var config = ensureTypeLoaded(type);
     var scrambler = scrMgr.scramblers[config.csType];
     if (typeof scrambler !== 'function') {
         throw new Error('Scrambler missing for type: ' + type);
+    }
+
+    if (caseIndex !== undefined) {
+        var labels = scrMgr.getExtra(config.csType, 0);
+        if ((type !== 'cmll' && type !== 'zbll') || !Number.isInteger(caseIndex) || !labels || caseIndex < 0 || caseIndex >= labels.length) {
+            throw new Error('Invalid trainer case index.');
+        }
+        return normalizeScrambleText(scrambler(config.csType, config.len, caseIndex));
     }
 
     var maxAttempts = config.subsetNoOnlyU ? 24 : 1;
@@ -228,7 +236,7 @@ function takeOrGenerate(type) {
 var _activeBatchIds = Object.create(null);
 var _cancelledBatchIds = Object.create(null);
 
-function runChunkedBatch(id, type, count) {
+function runChunkedBatch(id, type, count, caseIndices) {
     var scrambles = new Array(count);
     var completed = 0;
     var lastReported = 0;
@@ -248,7 +256,7 @@ function runChunkedBatch(id, type, count) {
         try {
             var sliceStart = Date.now();
             while (completed < count) {
-                scrambles[completed] = takeOrGenerate(type);
+                scrambles[completed] = caseIndices ? generateSingle(type, caseIndices[completed]) : takeOrGenerate(type);
                 completed += 1;
                 if (completed < count && (Date.now() - sliceStart) >= 40) {
                     break;
@@ -306,7 +314,7 @@ self.onmessage = function (event) {
         }
 
         if (action === 'generate') {
-            var scramble = takeOrGenerate(type);
+            var scramble = data.caseIndex !== undefined ? generateSingle(type, data.caseIndex) : takeOrGenerate(type);
             self.postMessage({ id: id, ok: true, scramble: scramble });
             return;
         }
@@ -317,12 +325,17 @@ self.onmessage = function (event) {
                 self.postMessage({ id: id, ok: true, scrambles: [] });
                 return;
             }
-            runChunkedBatch(id, type, count);
+            if (data.caseIndices !== undefined && (!Array.isArray(data.caseIndices) || data.caseIndices.length !== count || !data.caseIndices.every(Number.isInteger))) {
+                throw new Error('Invalid trainer batch cases.');
+            }
+            runChunkedBatch(id, type, count, data.caseIndices);
             return;
         }
 
         if (action === 'prewarm') {
-            if (TYPE_CONFIGS[type]) {
+            if (type === 'cmll' || type === 'zbll') {
+                ensureTypeLoaded(type);
+            } else if (TYPE_CONFIGS[type]) {
                 if (!_prewarmedScrambles[type]) _prewarmedScrambles[type] = [];
                 if (_prewarmedScrambles[type].length === 0) {
                     _prewarmedScrambles[type].push(generateSingle(type));

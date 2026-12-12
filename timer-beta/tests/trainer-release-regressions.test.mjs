@@ -24,7 +24,7 @@ test('trainer solve chunk filtering retains only the requested trainer without h
 
 test('legacy merge replacement preserves missing trainer selections only when requested', () => {
     const providedKeys = new Set(['settings', 'activeSessionId', 'scrambleType']);
-    const preserveSelections = new Set(['pllCaseSelection', 'ollCaseSelection']);
+    const preserveSelections = new Set(['pllCaseSelection', 'ollCaseSelection', 'cmllCaseSelection', 'zbllCaseSelection']);
 
     assert.deepEqual(
         getMissingBackupKeysForReplacement(providedKeys, preserveSelections),
@@ -32,6 +32,6 @@ test('legacy merge replacement preserves missing trainer selections only when re
     );
     assert.deepEqual(
         getMissingBackupKeysForReplacement(providedKeys),
-        ['pllCaseSelection', 'ollCaseSelection'],
+        ['pllCaseSelection', 'ollCaseSelection', 'cmllCaseSelection', 'zbllCaseSelection'],
     );
 });

@@ -1108,12 +1108,12 @@ export async function getAllData() {
 /**
  * Read trainer solves without hydrating every session in SessionManager.
  * The chunk cursor yields between chunks and only matching solves are retained.
- * @param {'oll'|'pll'} trainerId
+ * @param {'oll'|'pll'|'cmll'|'zbll'} trainerId
  * @returns {Promise<object[]>}
  */
 export function getTrainerCaseSolvesFromChunk(chunk, trainerId) {
     const normalizedTrainerId = String(trainerId ?? '').trim().toLowerCase();
-    if (normalizedTrainerId !== 'oll' && normalizedTrainerId !== 'pll') return [];
+    if (!['oll', 'pll', 'cmll', 'zbll'].includes(normalizedTrainerId)) return [];
 
     const matchingSolves = (Array.isArray(chunk?.solves) ? chunk.solves : [])
         .filter((solve) => solve?.trainerCase?.trainerId === normalizedTrainerId);
@@ -1122,7 +1122,7 @@ export function getTrainerCaseSolvesFromChunk(chunk, trainerId) {
 
 export async function getTrainerCaseSolves(trainerId) {
     const normalizedTrainerId = String(trainerId ?? '').trim().toLowerCase();
-    if (normalizedTrainerId !== 'oll' && normalizedTrainerId !== 'pll') return [];
+    if (!['oll', 'pll', 'cmll', 'zbll'].includes(normalizedTrainerId)) return [];
 
     const db = await openDB();
     const tx = db.transaction('solveChunks', 'readonly');

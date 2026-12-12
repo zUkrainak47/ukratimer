@@ -30,6 +30,20 @@ export function createStorageHarness() {
                         getAll: (range) => request(() => recordRead([...records.entries()]
                             .filter(([key]) => inRange(key, range)).sort(([a], [b]) => a < b ? -1 : 1).map(([, row]) => row))),
                         count: () => request(() => records.size),
+                        openCursor: () => {
+                            const req = {};
+                            const rows = [...records.values()];
+                            let index = 0;
+                            const next = () => queueMicrotask(() => {
+                                req.result = index < rows.length ? {
+                                    value: recordRead([rows[index++]])[0],
+                                    continue: next,
+                                } : null;
+                                req.onsuccess?.({ target: req });
+                            });
+                            next();
+                            return req;
+                        },
                         put: (row) => request(() => {
                             if (name === 'solveChunks') writes.push({ sessionId: row.sessionId, chunkIndex: row.chunkIndex });
                             records.set(row.id, structuredClone(row));

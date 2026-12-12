@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { CMLL_CASE_IDS, DEFAULT_ZBLL_CASE_IDS } from '../js/trainer-case-ids.js';
 import assert from 'node:assert/strict';
 
 import {
@@ -108,6 +109,8 @@ test('builds effective trainer selections for csTimer export metadata', () => {
     }), {
         ollCaseSelection: ['21'],
         pllCaseSelection: ['ua', 'z'],
+        cmllCaseSelection: [...CMLL_CASE_IDS],
+        zbllCaseSelection: [...DEFAULT_ZBLL_CASE_IDS],
     });
 });
 

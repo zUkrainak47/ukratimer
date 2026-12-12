@@ -1,13 +1,22 @@
-import { load, save } from './storage-kv.js?v=2026121001';
-import { inferScrambleType, normalizeSolveScrambleType } from './scramble-type.mjs?v=2026121001';
+import { load, save } from './storage-kv.js?v=2026121203';
+import { inferScrambleType, normalizeSolveScrambleType } from './scramble-type.mjs?v=2026121203';
 import {
     OLL_CASE_IDS,
     PLL_CASE_IDS,
+    TRAINER_CASE_IDS,
+    TRAINER_DEFAULT_CASE_IDS,
+    TRAINER_SCRAMBLE_TYPES,
+    SCRAMBLE_TYPE_TRAINERS,
+    isTrainerCaseId,
+    sanitizeTrainerCaseSelection,
     sanitizeOllCaseSelection,
     sanitizePllCaseSelection,
-} from './trainer-case-ids.js?v=2026121001';
+} from './trainer-case-ids.js?v=2026121203';
 
-const ASSET_VERSION = '2026121001';
+import { pickTrainerCaseId } from './trainer-case-picker.js?v=2026121203';
+import { getWorkerTrainerCase } from './worker-trainer-cases.js?v=2026121203';
+
+const ASSET_VERSION = '2026121203';
 const SCRAMBLE_WORKER_URL = new URL(`./scramblers/scramble-worker.js?v=${ASSET_VERSION}`, import.meta.url);
 const HEAVY_WORKER_SCRAMBLE_TYPES = new Set(['444', 'fto']);
 const BACKGROUND_444_PRECACHE_DELAY_MS = 3500;
@@ -33,8 +42,6 @@ const PLL_CASE_SELECTION_STORAGE_KEY = 'pllCaseSelection';
 const OLL_CASE_SELECTION_STORAGE_KEY = 'ollCaseSelection';
 const SCRAMBLE_QUEUE_TARGET = 6;
 const SCRAMBLE_QUEUE_MAX = 12;
-const PLL_CASE_ID_SET = new Set(PLL_CASE_IDS);
-const OLL_CASE_ID_SET = new Set(OLL_CASE_IDS);
 const SUBSET_BOOTSTRAP_QUEUE_FILL_DELAY_MS = 280;
 const CUSTOM_BATCH_SIZE = 12;
 const TWO_BY_TWO_STANDARD_SCRAMBLE_TYPE = '222';
@@ -102,12 +109,13 @@ const CUSTOM_SUBSET_SCRAMBLE_TYPES = new Set(
         .map((option) => option.id),
 );
 
-const _legacy333ScrambleQueue = sanitizeScrambleQueue(load(LEGACY_SCRAMBLE_QUEUE_STORAGE_KEY, []));
-const _scrambleQueues = sanitizeScrambleQueues(load(SCRAMBLE_QUEUES_STORAGE_KEY, null), _legacy333ScrambleQueue);
 let _scrambleType = sanitizeScrambleType(load(SCRAMBLE_TYPE_STORAGE_KEY, '333'));
 let _pllCaseSelection = sanitizePllCaseSelection(load(PLL_CASE_SELECTION_STORAGE_KEY, PLL_CASE_IDS));
 let _ollCaseSelection = sanitizeOllCaseSelection(load(OLL_CASE_SELECTION_STORAGE_KEY, OLL_CASE_IDS));
-const _caseSelectionRevisions = { ll: 0, pll: 0 };
+const _caseSelectionRevisions = { ll: 0, pll: 0, cmll: 0, zbll: 0 };
+const _workerTrainerSelections = Object.fromEntries(['cmll', 'zbll'].map((id) => [id, sanitizeTrainerCaseSelection(id, load(`${id}CaseSelection`, TRAINER_DEFAULT_CASE_IDS[id]))]));
+const _legacy333ScrambleQueue = sanitizeScrambleQueue(load(LEGACY_SCRAMBLE_QUEUE_STORAGE_KEY, []));
+const _scrambleQueues = sanitizeScrambleQueues(load(SCRAMBLE_QUEUES_STORAGE_KEY, null), _legacy333ScrambleQueue);
 
 let _currentScramble = null;
 let _prevScramble = null;
@@ -115,9 +123,12 @@ let _isViewingPrev = false;
 
 function sanitizeScrambleQueue(value, type = null) {
     if (!Array.isArray(value)) return [];
+    // Restores replace selections but leave device-local queues intact.
+    const trainerId = SCRAMBLE_TYPE_TRAINERS[type];
+    const selected = trainerId ? new Set(getTrainerCaseSelection(trainerId)) : null;
     return value
         .map((entry) => normalizeGeneratedScrambleEntryForType(type, entry))
-        .filter(Boolean)
+        .filter((entry) => entry && (!selected || selected.has(entry.caseId)))
         .slice(0, SCRAMBLE_QUEUE_MAX);
 }
 
@@ -156,14 +167,9 @@ function normalizeGeneratedScrambleEntryForType(type, value) {
 
     const text = normalizeGeneratedScrambleForType(normalizedType, rawText);
     const rawCaseId = String(value?.caseId ?? '').trim().toLowerCase();
-    const validCaseIds = normalizedType === 'll'
-        ? OLL_CASE_ID_SET
-        : normalizedType === 'pll'
-            ? PLL_CASE_ID_SET
-            : null;
-
-    if (validCaseIds) {
-        return validCaseIds.has(rawCaseId) ? { text, caseId: rawCaseId } : null;
+    const trainerId = SCRAMBLE_TYPE_TRAINERS[normalizedType];
+    if (trainerId) {
+        return isTrainerCaseId(trainerId, rawCaseId) ? { text, caseId: rawCaseId } : null;
     }
     return text;
 }
@@ -440,7 +446,7 @@ function postWorkerRequest(payload, { signal = null, onProgress = null, timeoutM
     });
 }
 
-async function createWorkerScramble(type) {
+async function createWorkerScramble(type, caseIndex = null) {
     const normalizedType = sanitizeScrambleType(type);
     if (normalizedType === '444' && _background444Promise) {
         const inFlight = _background444Promise;
@@ -452,13 +458,16 @@ async function createWorkerScramble(type) {
             /* Fall through to fresh request */
         }
     }
-    const response = await postWorkerRequest({ action: 'generate', type: normalizedType });
+    const response = await postWorkerRequest({ action: 'generate', type: normalizedType, ...(caseIndex != null ? { caseIndex } : {}) });
     return normalizeGeneratedScrambleForType(normalizedType, response.scramble);
 }
 
-async function createWorkerScrambleBatch(type, count, { signal = null, onProgress = null } = {}) {
+async function createWorkerScrambleBatch(type, count, { signal = null, onProgress = null, useCaseSelection = false } = {}) {
+    const trainerId = SCRAMBLE_TYPE_TRAINERS[type];
+    const allowedIds = trainerId ? (useCaseSelection ? getTrainerCaseSelection(trainerId) : TRAINER_CASE_IDS[trainerId]) : null;
+    const caseIndices = allowedIds ? Array.from({ length: count }, () => getWorkerTrainerCase(type, pickTrainerCaseId(allowedIds)).caseIndex) : null;
     const response = await postWorkerRequest(
-        { action: 'generateBatch', type, count },
+        { action: 'generateBatch', type, count, ...(caseIndices ? { caseIndices } : {}) },
         {
             signal,
             onProgress: ({ completed, total }) => reportBatchGenerationProgress(onProgress, completed, total),
@@ -670,6 +679,12 @@ async function createScrambleForType(type, { ignoreCaseSelection = false } = {})
         const { createPllCaseScramble } = await loadPllCasesModule();
         return createPllCaseScramble(ignoreCaseSelection ? PLL_CASE_IDS : _pllCaseSelection);
     }
+    if (normalizedType === 'cmll' || normalizedType === 'zbll') {
+        const allowedIds = ignoreCaseSelection ? TRAINER_CASE_IDS[normalizedType] : getTrainerCaseSelection(normalizedType);
+        const caseId = pickTrainerCaseId(allowedIds);
+        const { caseIndex } = getWorkerTrainerCase(normalizedType, caseId);
+        return { text: await createWorkerScramble(normalizedType, caseIndex), caseId };
+    }
     if (WORKER_SCRAMBLE_TYPES.has(normalizedType)) {
         return createWorkerScramble(normalizedType);
     }
@@ -772,6 +787,29 @@ export function setOllCaseSelection(caseIds) {
     return true;
 }
 
+export function getTrainerCaseSelection(trainerId) {
+    if (trainerId === 'oll') return getOllCaseSelection();
+    if (trainerId === 'pll') return getPllCaseSelection();
+    return [...(_workerTrainerSelections[trainerId] || [])];
+}
+
+export function setTrainerCaseSelection(trainerId, caseIds) {
+    if (trainerId === 'oll') return setOllCaseSelection(caseIds);
+    if (trainerId === 'pll') return setPllCaseSelection(caseIds);
+    const next = sanitizeTrainerCaseSelection(trainerId, caseIds);
+    const previous = _workerTrainerSelections[trainerId];
+    if (next.length === previous.length && next.every((id, index) => id === previous[index])) return false;
+    _workerTrainerSelections[trainerId] = next;
+    const type = TRAINER_SCRAMBLE_TYPES[trainerId];
+    if (_scrambleType === type) _scrambleRequestRevision += 1;
+    _caseSelectionRevisions[type] += 1;
+    save(`${trainerId}CaseSelection`, next);
+    getScrambleQueue(type).length = 0;
+    persistScrambleQueues();
+    if (_scrambleType === type) scheduleQueueFill(type);
+    return true;
+}
+
 export async function getScramble() {
     const type = _scrambleType;
     const requestRevision = ++_scrambleRequestRevision;
@@ -869,7 +907,7 @@ export async function generateScrambleBatchForType(type, count, {
     }
 
     if (WORKER_SCRAMBLE_TYPES.has(normalizedType)) {
-        return createWorkerScrambleBatch(normalizedType, total, { signal, onProgress });
+        return createWorkerScrambleBatch(normalizedType, total, { signal, onProgress, useCaseSelection });
     }
 
     if (CUSTOM_SUBSET_SCRAMBLE_TYPES.has(normalizedType)) {
@@ -910,8 +948,8 @@ export function getCurrentScramble() {
 export function getSolveScrambleType(solve, preferredType = '333') {
     const recordedType = normalizeSolveScrambleType(solve?.scrambleType);
     if (recordedType) return recordedType;
-    if (solve?.trainerCase?.trainerId === 'oll') return 'll';
-    if (solve?.trainerCase?.trainerId === 'pll') return 'pll';
+    const trainerType = TRAINER_SCRAMBLE_TYPES[solve?.trainerCase?.trainerId];
+    if (typeof trainerType === 'string') return trainerType;
     return inferScrambleType(solve?.scramble, preferredType);
 }
 
@@ -919,9 +957,8 @@ export function retrySolveScramble(solve, type = getSolveScrambleType(solve)) {
     if (!SCRAMBLE_TYPE_SET.has(type) || !String(solve?.scramble ?? '').trim()) return false;
     setScrambleType(type);
     _scrambleRequestRevision += 1;
-    const trainerId = type === 'll' ? 'oll' : type === 'pll' ? 'pll' : null;
-    const validCaseIds = type === 'll' ? OLL_CASE_ID_SET : type === 'pll' ? PLL_CASE_ID_SET : null;
-    const caseId = trainerId && solve.trainerCase?.trainerId === trainerId && validCaseIds.has(solve.trainerCase.caseId)
+    const trainerId = SCRAMBLE_TYPE_TRAINERS[type];
+    const caseId = trainerId && solve.trainerCase?.trainerId === trainerId && isTrainerCaseId(trainerId, solve.trainerCase.caseId)
         ? solve.trainerCase.caseId : null;
     // Imported trainer scrambles may have no case ID. Retry the original text
     // directly instead of passing it through generated-scramble normalization.
@@ -952,8 +989,8 @@ export function setCurrentScramble(scrambleStr) {
 export function getCurrentTrainerCase() {
     const active = getActiveScrambleEntry();
     if (!active?.caseId || active.isManual) return null;
-    if (active.type === 'll') return { trainerId: 'oll', caseId: active.caseId };
-    if (active.type === 'pll') return { trainerId: 'pll', caseId: active.caseId };
+    const trainerId = SCRAMBLE_TYPE_TRAINERS[active.type];
+    if (trainerId) return { trainerId, caseId: active.caseId };
     return null;
 }
 

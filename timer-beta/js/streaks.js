@@ -1,4 +1,4 @@
-import * as db from './db.js?v=2026121001';
+import * as db from './db.js?v=2026121203';
 
 const DAY_COUNTS_CACHE_KEY = 'cubetimer_dailyStreakDayCountsCache_v1';
 

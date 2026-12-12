@@ -1153,7 +1153,7 @@ test('SessionManager detects multi-tab revision jump during addSolve/togglePenal
 
     try {
         const sessionMod = await import(`../js/session.js?multiTabRevTest=${Date.now()}`);
-        const dbMod = await import('../js/db.js?v=2026121001');
+        const dbMod = await import('../js/db.js?v=2026121203');
         const sm = sessionMod.sessionManager;
         await sm.init();
 
@@ -1387,7 +1387,7 @@ test('SessionManager.setActiveSession, ensureSessionSolvesLoaded, and deleteSess
 
     try {
         const sessionMod = await import(`../js/session.js?lifecycleRaceTest=${Date.now()}`);
-        const dbMod = await import('../js/db.js?v=2026121001');
+        const dbMod = await import('../js/db.js?v=2026121203');
         const sm = sessionMod.sessionManager;
         await sm.init();
 
@@ -1732,8 +1732,8 @@ test('commitBulkSessionChanges skips deleted sessions without orphaned solveChun
 
     try {
         const sessionMod = await import(`../js/session.js?bulkAndSwitchTest=${Date.now()}`);
-        const settingsMod = await import('../js/settings.js?v=2026121001');
-        const dbMod = await import('../js/db.js?v=2026121001');
+        const settingsMod = await import('../js/settings.js?v=2026121203');
+        const dbMod = await import('../js/db.js?v=2026121203');
         const sm = sessionMod.sessionManager;
         await sm.init();
 
@@ -2196,7 +2196,7 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
 
     try {
         storedLs.set('cubetimer_db_v2_ready', '1');
-        const dbMod = await import(`../js/db.js?v=2026121001`);
+        const dbMod = await import(`../js/db.js?v=2026121203`);
         const sessionMod = await import(`../js/session.js?divergedRegression=${Date.now()}`);
         const streaksMod = await import(`../js/streaks.js?streakRegression=${Date.now()}`);
 
@@ -2394,7 +2394,7 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
             'a stale error must not block new saves after recovery');
 
         // Settings failures remain visible even after settling; retries replay later writes as well.
-        const { settings: settingsStore } = await import('../js/settings.js?v=2026121001');
+        const { settings: settingsStore } = await import('../js/settings.js?v=2026121203');
         for (const action of ['global', 'reset']) {
             await t.test(`failed session-scope clears persist on retry after ${action}`, async () => {
                 settingsStore.setSettingScope('multiPhaseCount', 'session');
@@ -2510,7 +2510,7 @@ test('db.updateSession skips deleted sessions, SessionManager handles storageDiv
             let exportFinished = false;
             const save = settingsStore.waitForPendingSessionSettingsPersistence({ throwOnError: true })
                 .then(() => { saveFinished = true; });
-            const { runBeforeDataExportHooks } = await import('../js/storage-kv.js?v=2026121001');
+            const { runBeforeDataExportHooks } = await import('../js/storage-kv.js?v=2026121203');
             const exportBarrier = runBeforeDataExportHooks().then(() => { exportFinished = true; });
             await settingsStore._trackPendingSessionPersistence(() => { storedValue = 3; });
             await new Promise(setImmediate);
@@ -2825,7 +2825,7 @@ test('SessionManager isolates SESSION_DELETED failures, preserves unloaded recov
 
     try {
         storedLs.set('cubetimer_db_v2_ready', '1');
-        const dbMod = await import('../js/db.js?v=2026121001');
+        const dbMod = await import('../js/db.js?v=2026121203');
         await dbMod.addSession({ id: 'active-s', name: 'Active', createdAt: 1, order: 0, scrambleType: '333', solveCount: 0 });
         await dbMod.addSession({ id: 'unloaded-s', name: 'Unloaded', createdAt: 2, order: 1, scrambleType: '333', solveCount: 0 });
         await dbMod.addSolve({ id: 'active-1', sessionId: 'active-s', time: 9000, scramble: 'R', timestamp: 1700000001000 });
@@ -2897,7 +2897,7 @@ test('SessionManager isolates SESSION_DELETED failures, preserves unloaded recov
         assert.equal(freshStore._solveDayKeys.has('active-1'), false);
 
         // 5. StatsCache.matchesSolves rejects in-place array mutations when version mismatches or no version is passed.
-        const { StatsCache } = await import('../js/stats.js?v=2026121001');
+        const { StatsCache } = await import('../js/stats.js?v=2026121203');
         const arr = [
             { id: 'a', time: 10000, penalty: null },
             { id: 'b', time: 11000, penalty: null },
@@ -2911,7 +2911,7 @@ test('SessionManager isolates SESSION_DELETED failures, preserves unloaded recov
         arr[1] = { id: 'x', time: 5000, penalty: null };
         assert.equal(cache.matchesSolves(arr), false, 'without version token, matchesSolves must detect in-place mutation');
 
-        const { importAll, importSessionCsv, importCsTimer } = await import('../js/storage.js?v=2026121001');
+        const { importAll, importSessionCsv, importCsTimer } = await import('../js/storage.js?v=2026121203');
         const recoveryBackup = JSON.stringify([{
             id: 'stale-pre-import', sessionId: 'rewrite-session', time: 9000, scramble: 'R', timestamp: 1000,
         }]);

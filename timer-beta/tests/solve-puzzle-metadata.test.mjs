@@ -5,7 +5,7 @@ import { createStorageHarness } from './helpers/storage-harness.mjs';
 const harness = createStorageHarness();
 for (const key of ['indexedDB', 'IDBKeyRange', 'localStorage', 'document']) globalThis[key] = harness[key];
 globalThis.window = { setTimeout, clearTimeout, requestIdleCallback() {} };
-const db = await import('../js/db.js?v=2026121001');
+const db = await import('../js/db.js?v=2026121203');
 const { sessionManager } = await import('../js/session.js');
 const { exportAll, importAll, exportCsTimer, importCsTimer } = await import('../js/storage.js');
 const { getSolveScrambleType, retrySolveScramble, getSelectedScrambleType, getCurrentTrainerCase } = await import('../js/scramble.js');
@@ -56,7 +56,7 @@ test('recorded puzzles survive persistence, native backups, and csTimer round tr
     await t.test('csTimer standard solve arrays stay unchanged and metadata carries each puzzle separately', () => {
         for (const entry of csData.session1) assert.equal(entry.length, 4);
         const metadata = JSON.parse(csData.properties.ukraTimerMeta);
-        assert.equal(metadata.version, 4);
+        assert.equal(metadata.version, 5);
         assert.equal(metadata.sessions[0].scrambleType, '333');
         assert.equal(Object.keys(metadata.sessions[0].solveScrambleTypes).length, 4);
         assert.equal(csData.session1.find(entry => entry[0][1] === 2000)[0][0], 2000);
