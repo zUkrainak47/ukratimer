@@ -2,3 +2,5 @@
 /auth-worker/.wrangler
 .DS_Store
 timer-beta/.DS_Store
+
+/_site/

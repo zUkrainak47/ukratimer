@@ -40,6 +40,10 @@ The local gate passed with 158 beta Node tests, 26 Vitest cases and 36 Chromium 
 
 All four trainers were sampled in Chromium at 15 viewport sizes with default, OLED and custom light settings. Firefox smoke checks covered desktop and short landscape. The archived and migrated apps both needed a reload to reflect a live system reduced-motion change in the tested Chromium setup. Check this separately from trainer parity.
 
+## Phase 1.3A verification and Pages infrastructure
+
+Phase 1 checkpoint `0ee65da` follows the pre-Vite release `6cd40d4`. Repository-level CI verifies both applications, stages the regular allowlist and built beta together, and checks the combined origin in Chromium. [The deployment runbook](../DEPLOYMENT.md) covers local commands, activation, rollback and cache risks. Infrastructure is prepared locally. Hosted verification, switching the Pages source before merge and accepting the live deployment remain owner steps.
+
 ## Remaining boundaries and risks
 
 - `js/app.js` still has roughly 18,100 lines. It owns keyboard routing, much of history and focus, menus, panel layout, theme application, settings, timer UI, hardware orchestration, session controls, graphs and battles. Shared confirm and solve details remain in `js/modal.js`.
@@ -47,7 +51,7 @@ All four trainers were sampled in Chromium at 15 viewport sizes with default, OL
 - `js/scramble.js` owns the queue and worker integration. Classic worker configs must match the registry. Regenerating case data or changing vendored algorithms needs the exhaustive state tests. No timer ticks pass through Svelte.
 - Raw csTimer rows load at startup for synchronous case validation. Large grids keep controls accessible while deferring SVGs. Stats cancellation prevents stale publication, but an IndexedDB cursor already running can finish. Selection storage and session metadata use separate stores and can succeed independently.
 - Real devices, Safari/WebKit, full Firefox coverage, Bluetooth, Stackmat, live Drive and battle services, production hosting headers, low-storage eviction and very large real profiles still need release testing. The browser suite uses Chromium and isolated local data.
-- The beta source requires a build before hosting. Repository-wide CI and deployment settings were left untouched. Run the local gate for every change. Any future publishing workflow must stage `dist/` at the existing beta URL while preserving all siblings.
+- Run the full site checks for releases. A staged replacement may strand long-lived clients without a complete cache. Check real upgrades and rollbacks before expanding the release model.
 
 ## Phase 2 objectives
 
@@ -58,4 +62,4 @@ All four trainers were sampled in Chromium at 15 viewport sizes with default, OL
 
 ## Phase 3 objectives
 
-Consolidate persistence and import/export validation without changing compatibility. Rehearse interrupted writes, blocked upgrades, orphan recovery, duplicate and reordered records, mixed regular and beta tabs, and cross-version restores. Modernize remaining adapters and modules with measured performance budgets. Exercise installed PWAs, real hardware, mobile browsers, large sessions and live integrations in a safe staging environment. Evaluate a shared regular and beta build with separate cache ownership. Add repository CI, static staging, rollback and deployment verification after the release model is agreed.
+Consolidate persistence and import/export validation without changing compatibility. Rehearse interrupted writes, blocked upgrades, orphan recovery, duplicate and reordered records, mixed regular and beta tabs, and cross-version restores. Modernize remaining adapters and modules with measured performance budgets. Exercise installed PWAs, real hardware, mobile browsers, large sessions and live integrations in a safe staging environment. Evaluate a shared regular and beta build with separate cache ownership.
