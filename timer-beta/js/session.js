@@ -230,7 +230,13 @@ class SessionManager extends EventEmitter {
         /** @type {{ id: string, name: string, createdAt: number, order: number, scrambleType: string, settings: object, solveCount: number, solves: object[] }[]} */
         this._sessions = [];
         this._activeId = null;
-        this._scrambleTypeChanges = new WeakMap();
+        this._activation = null;
+        this._listChange = null;
+        this._reservedSessionId = null;
+        this._pendingDeletion = null;
+        this._metadataWrites = new Map();
+        this._pendingSessionOperations = new Set();
+        this._activeIdSaveFailed = false;
         this._ready = false;
         this._pendingSolvePersistence = new Set();
         this._failedSolvePersistence = new Map();
@@ -248,7 +254,7 @@ class SessionManager extends EventEmitter {
         this._persistenceChain = Promise.resolve();
         this._solveMutationGeneration = 0;
         this._statsMutationGeneration = 0;
-        registerBeforeDataExportHook(() => this.waitForPendingSolvePersistence());
+        registerBeforeDataExportHook(() => this.waitForPendingSolvePersistence({ includeSessions: true }));
     }
 
     _getNextSessionOrder() {
@@ -288,23 +294,7 @@ class SessionManager extends EventEmitter {
             const nextScrambleType = sanitizeSessionScrambleType(s.scrambleType ?? legacyScrambleType);
             const order = Number.isFinite(s.order) ? s.order : 0;
 
-            if (
-                s.scrambleType !== nextScrambleType
-                || (s.settings && typeof s.settings === 'object'
-                    && JSON.stringify(normalizedSessionSettings) !== JSON.stringify(s.settings))
-            ) {
-                sessionsToBackfill.push({
-                    id: s.id,
-                    name: s.name,
-                    createdAt: s.createdAt,
-                    order,
-                    scrambleType: nextScrambleType,
-                    settings: normalizedSessionSettings,
-                    solveCount: solveCounts[index] ?? 0,
-                });
-            }
-
-            return {
+            const session = {
                 id: s.id,
                 name: s.name,
                 createdAt: s.createdAt,
@@ -323,34 +313,43 @@ class SessionManager extends EventEmitter {
                 isSortedByTimestamp: true,
                 _filteredCache: null,
             };
+            if (
+                s.scrambleType !== nextScrambleType
+                || (s.settings && typeof s.settings === 'object'
+                    && JSON.stringify(normalizedSessionSettings) !== JSON.stringify(s.settings))
+            ) {
+                sessionsToBackfill.push(session);
+            }
+            return session;
         });
 
         if (sessionsToBackfill.length > 0) {
+            // Retry behind any in-flight puzzle edit, using current fields
+            // instead of replaying the startup snapshot.
+            const backfill = ({ id, scrambleType, settings }) => db.updateSession({ id, scrambleType, settings });
             this._enqueueSolvePersistence(
-                () => Promise.all(sessionsToBackfill.map((session) => db.updateSession(session))),
+                () => Promise.all(sessionsToBackfill.map(session => this._editSession(session, backfill))),
                 { warningMessage: 'Could not persist session metadata backfill:' },
             );
         }
 
-        this._activeId = savedActiveId;
-
         if (this._sessions.length === 0) {
-            await this._createDefault({ scrambleType: legacyScrambleType });
-        }
-        if (!this._activeId || !this._sessions.find(s => s.id === this._activeId)) {
-            this._activeId = this._sessions[0].id;
-            save('activeSessionId', this._activeId);
+            const initial = this._newSession('Session 1', legacyScrambleType);
+            await db.addSession(this._serializeSession(initial));
+            this._sessions.push(initial);
         }
 
         // Hydrate solves for the active session (using preloaded bootstrap data if matched)
-        const activeSession = this.getActiveSession();
-        if (activeSession && preloadedActiveId === this._activeId && Array.isArray(preloadedActiveSolves)) {
+        const activeSession = this.getSessionById(savedActiveId) || this._sessions[0];
+        if (preloadedActiveId === activeSession.id && Array.isArray(preloadedActiveSolves)) {
             setSessionSolves(activeSession, preloadedActiveSolves, true, {
                 storageChunksCanonical: activeStorageChunksCanonical === true,
             });
-        } else {
-            await this._loadSolvesFor(this._activeId);
+        } else if (!activeSession.solvesLoaded && !await this._loadSolvesFor(activeSession.id)) {
+            throw new Error('The initial session is no longer available.');
         }
+        this._activeId = activeSession.id;
+        this._activeIdSaveFailed = this._activeId !== savedActiveId && !save('activeSessionId', this._activeId);
         this._connectSessionSettings();
         if (this._unsavedSolves.size > 0) {
             // A previous attempt may have committed just before the page closed.
@@ -398,8 +397,8 @@ class SessionManager extends EventEmitter {
             });
 
             session.settings = nextStoredSettings;
-            if (!(await this._persistSessionMetadata(session))) return;
-            this.emit('sessionUpdated', sessionId);
+            if (!(await this._persistSessionMetadata({ id: sessionId, settings: nextStoredSettings }))) return;
+            this._notifySession('sessionUpdated', sessionId);
         });
         settings.configureSessionScopePersistence(async (keys, scope, { activeSessionId, clearState } = {}) => {
             if (scope !== SETTING_SCOPE_GLOBAL) return;
@@ -434,8 +433,8 @@ class SessionManager extends EventEmitter {
 
             session.settings = nextSettings;
             pendingUpdates.push(
-                this._persistSessionMetadata(session).then((updated) => {
-                    if (updated) this.emit('sessionUpdated', session.id);
+                this._persistSessionMetadata({ id: session.id, settings: nextSettings }).then((updated) => {
+                    if (updated) this._notifySession('sessionUpdated', session.id);
                 }),
             );
         });
@@ -443,12 +442,13 @@ class SessionManager extends EventEmitter {
         await Promise.all(pendingUpdates);
     }
 
-    async _loadSolvesFor(sessionId) {
-        if (!this._sessions.find(s => s.id === sessionId)) return;
+    async _loadSolvesFor(sessionId, isCurrent = () => true) {
+        const session = this.getSessionById(sessionId);
+        if (!session) return false;
         while (true) {
             await this.waitForPendingSolvePersistence();
-            const session = this._sessions.find(s => s.id === sessionId);
-            if (!session) return;
+            if (!isCurrent() || this.getSessionById(sessionId) !== session) return false;
+            if (this._pendingSolvePersistence.size) continue;
             const generationBeforeRead = this._solveMutationGeneration;
             // Snapshot failed edits/deletions: a retry can finish while this read is in flight.
             const failedSolveUpdates = new Map();
@@ -462,14 +462,20 @@ class SessionManager extends EventEmitter {
                 }
             }
             const {
+                sessionExists,
                 solves: storedSolves,
                 storageChunksCanonical,
                 storageRevision,
             } = await db.getSolvesBySessionWithMeta(sessionId);
+            if (!isCurrent() || this.getSessionById(sessionId) !== session) return false;
             if (this._solveMutationGeneration !== generationBeforeRead) {
                 continue;
             }
-            if (!this._sessions.includes(session)) return;
+            if (!sessionExists) {
+                // Keep the existing in-memory copy, including recoverable solves.
+                this.emit('sessionMissing', { id: sessionId, name: session.name });
+                return false;
+            }
             let hasFailedSolveUpdates = false;
             let solves = failedSolveUpdates.size > 0
                 ? storedSolves.map((solve) => {
@@ -495,7 +501,7 @@ class SessionManager extends EventEmitter {
             session.storageDiverged = unsaved.length > 0 || hasFailedSolveUpdates || hasFailedSolveDeletes;
             setSessionSolves(session, solves, true, { storageChunksCanonical: !session.storageDiverged && storageChunksCanonical });
             this._statsMutationGeneration += 1;
-            return;
+            return true;
         }
     }
 
@@ -511,8 +517,10 @@ class SessionManager extends EventEmitter {
         };
     }
 
-    async _persistSessionMetadata(session) {
-        const updated = await db.updateSession(this._serializeSession(session));
+    async _persistSessionMetadata(fields) {
+        const updated = await db.updateSession(fields);
+        const session = this.getSessionById(fields.id);
+        if (!session) return false;
         if (updated === false) {
             this.emit('sessionMissing', { id: session.id, name: session.name });
             return false;
@@ -520,16 +528,14 @@ class SessionManager extends EventEmitter {
         return true;
     }
 
-    async _createDefault({ scrambleType = getLegacyScrambleTypeFallback(), sessionSettings = null } = {}) {
-        const session = {
+    _newSession(name, scrambleType, order = this._getNextSessionOrder()) {
+        return {
             id: generateId(),
-            name: 'Session 1',
+            name,
             createdAt: Date.now(),
-            order: this._getNextSessionOrder(),
+            order,
             scrambleType: sanitizeSessionScrambleType(scrambleType),
-            settings: sessionSettings == null
-                ? settings.getSessionSettingsForNewSession()
-                : settings.normalizeSessionSettings(sessionSettings),
+            settings: settings.getSessionSettingsForNewSession(),
             solveCount: 0,
             storageRevision: 0,
             storageChunksCanonical: true,
@@ -542,8 +548,6 @@ class SessionManager extends EventEmitter {
             isSortedByTimestamp: true,
             _filteredCache: null,
         };
-        this._sessions.push(session);
-        await db.addSession(this._serializeSession(session));
     }
 
     // --- Session CRUD ---
@@ -580,172 +584,262 @@ class SessionManager extends EventEmitter {
         const session = this.getSessionById(id);
         if (!session) return null;
         if (!session.solvesLoaded || session.storageDiverged) {
-            await this._loadSolvesFor(id);
+            // A foreground activation may have installed a newer list while
+            // this lazy detail read was in flight.
+            const previous = session.solves;
+            await this._loadSolvesFor(id, () => session.solves === previous || session.storageDiverged);
         }
-        return session;
+        return session.solvesLoaded && this.getSessionById(id) === session ? session : null;
+    }
+
+    getRequestedSessionId() {
+        return this._activation?.id ?? this._activeId;
+    }
+
+    hasPendingActivation() {
+        return this._activation !== null;
+    }
+
+    cancelPendingActivation() {
+        this._activation = null;
+    }
+
+    isReplacingSession() {
+        return this._listChange === 'delete' || this._listChange === 'recover';
+    }
+
+    isChangingSessionList() {
+        return this._listChange !== null;
+    }
+
+    hasPendingSessionOperations() {
+        return this._pendingSessionOperations.size > 0;
+    }
+
+    async _trackSessionOperation(operation) {
+        this._pendingSessionOperations.add(operation);
+        try {
+            return await operation;
+        } finally {
+            this._pendingSessionOperations.delete(operation);
+        }
+    }
+
+    async _changeSessionList(kind, action) {
+        if (this._listChange) throw new Error('Another session operation is in progress.');
+        this._listChange = kind;
+        try {
+            return await this._trackSessionOperation(action());
+        } finally {
+            this._listChange = null;
+            this._reservedSessionId = null;
+        }
+    }
+
+    // View errors after a durable write must not trigger a retry of the write.
+    _notifySession(event, payload) {
+        try {
+            this.emit(event, payload);
+        } catch (error) {
+            this.emit('sessionRefreshFailed', error);
+        }
+    }
+
+    // Preference failure can prevent an ordinary switch. Once IndexedDB has
+    // committed a list change, the new session must remain usable for retry.
+    _commitActiveSession(session, { durable = false } = {}) {
+        const saved = save('activeSessionId', session.id);
+        if (!saved && !durable) throw new Error('Could not save the selected session.');
+        const previousFailure = this._activeIdSaveFailed;
+        this._activeIdSaveFailed = !saved;
+        this._activeId = session.id;
+        let contextError;
+        try {
+            settings.setActiveSessionContext(session.id, session.settings);
+        } catch (error) {
+            contextError = error;
+        }
+        this._notifySession('sessionChanged', session.id);
+        if (contextError) this.emit('sessionRefreshFailed', contextError);
+        if (previousFailure || !saved) this._notifySession('saveStateChanged');
     }
 
     async setActiveSession(id) {
-        if (!this._sessions.find(s => s.id === id)) return;
-        this._activeId = id;
-        save('activeSessionId', id);
-        await this._loadSolvesFor(id);
-        const activeSession = this.getActiveSession();
-        if (this._activeId !== id || !activeSession) return;
-        settings.setActiveSessionContext(id, activeSession.settings || {});
-        this.emit('sessionChanged', id);
-    }
-
-    async createSession(name) {
-        const num = this._sessions.length + 1;
-        const activeSession = this.getActiveSession();
-        const session = {
-            id: generateId(),
-            name: name || `Session ${num}`,
-            createdAt: Date.now(),
-            order: this._getNextSessionOrder(),
-            scrambleType: sanitizeSessionScrambleType(activeSession?.scrambleType ?? getLegacyScrambleTypeFallback()),
-            settings: settings.getSessionSettingsForNewSession(),
-            solveCount: 0,
-            storageRevision: 0,
-            storageChunksCanonical: true,
-            storageDiverged: false,
-            solves: [],
-            solvesLoaded: true,
-            solveById: null,
-            solveIndexById: null,
-            allTimestampsNonNegative: true,
-            isSortedByTimestamp: true,
-            _filteredCache: null,
-        };
-        this._sessions.push(session);
-        await db.addSession(this._serializeSession(session));
-        await this.setActiveSession(session.id);
-        return session;
-    }
-
-    async renameSession(id, name) {
-        const session = this._sessions.find(s => s.id === id);
-        if (session) {
-            const previousName = session.name;
-            session.name = name;
-            if (!(await this._persistSessionMetadata(session))) {
-                if (session.name === name) session.name = previousName;
-                return false;
-            }
-            this.emit('sessionUpdated', id);
-            return true;
+        if (!this.getSessionById(id)) return false;
+        if (this.isReplacingSession()) throw new Error('Session replacement is in progress.');
+        if (this._activation && id === this._activeId) {
+            this.cancelPendingActivation();
+            return false;
         }
+        const request = { id };
+        this._activation = request;
+        return this._trackSessionOperation(this._activate(request));
     }
 
-    async setSessionScrambleType(id, scrambleType, { shouldApply = null } = {}) {
-        const session = this._sessions.find((s) => s.id === id);
-        if (!session) return false;
-        if (shouldApply && !shouldApply()) return false;
-
-        // Even a selection of the same type supersedes an earlier retry.
-        const change = {};
-        this._scrambleTypeChanges.set(session, change);
-        const nextScrambleType = sanitizeSessionScrambleType(scrambleType);
-        if (session.scrambleType === nextScrambleType) return false;
-
-        const previousType = session.scrambleType;
-        session.scrambleType = nextScrambleType;
-        const ownsChange = () => this.getSessionById(id) === session
-            && this._scrambleTypeChanges.get(session) === change;
-        let persisted;
+    async _activate(request) {
+        const current = () => this._activation === request;
         try {
-            persisted = await this._persistSessionMetadata(session);
+            const loaded = await this._loadSolvesFor(request.id, current);
+            if (!current() || !loaded) return false;
         } catch (error) {
-            if (ownsChange()) session.scrambleType = previousType;
+            if (!current()) return false;
             throw error;
+        } finally {
+            if (current()) this._activation = null;
         }
-        if (!persisted) {
-            if (ownsChange()) session.scrambleType = previousType;
-            return false;
-        }
-        if (shouldApply && !shouldApply()) {
-            // The session/timer can change while IndexedDB commits. Roll back
-            // both copies, unless a newer puzzle selection owns this session.
-            if (ownsChange()) {
-                session.scrambleType = previousType;
-                await this._persistSessionMetadata(session);
-            }
-            return false;
-        }
-        this.emit('sessionUpdated', id);
+        this._commitActiveSession(this.getSessionById(request.id));
         return true;
     }
 
-    async deleteSession(id) {
-        const deletedIndex = this._sessions.findIndex(s => s.id === id);
-        if (deletedIndex === -1) return;
-
-        await this.waitForPendingSolvePersistence();
-        const deletedSession = this.getSessionById(id);
-        if (!deletedSession) return;
-
-        const deletedSolveIds = deletedSession.solvesLoaded && !deletedSession.storageDiverged && Array.isArray(deletedSession.solves)
-            ? deletedSession.solves.map((solve) => solve?.id).filter(Boolean)
-            : await db.getSolveIdsBySession(id);
-
-        if (!this._sessions.some(s => s.id === id)) return;
-
-        const deletedSessionSnapshot = {
-            scrambleType: deletedSession.scrambleType,
-        };
-
-        const previousSessions = this._sessions;
-        const previousActiveId = this._activeId;
-        if (deletedSolveIds.length > 0) {
-            this._markSolveDataMutation();
-        }
-        this._sessions = this._sessions.filter(s => s.id !== id);
-        const deletePersistence = this._enqueueSolvePersistence(() => db.deleteSession(id), {
-            retryOnFailure: false,
-            sessionIds: [id],
-            warningMessage: 'Could not persist session solve deletion:',
+    createSession(name) {
+        return this._changeSessionList('create', async () => {
+            const request = {};
+            this._activation = request;
+            try {
+                const session = this._newSession(name || `Session ${this._sessions.length + 1}`, this.getActiveSessionScrambleType());
+                await db.addSession(this._serializeSession(session));
+                this._sessions.push(session);
+                if (this._activation === request) this._commitActiveSession(session, { durable: true });
+                return session;
+            } finally {
+                if (this._activation === request) this._activation = null;
+            }
         });
-        try {
-            await deletePersistence;
-        } catch (error) {
-            this._sessions = previousSessions;
-            this._activeId = previousActiveId;
-            if (deletedSolveIds.length > 0) {
-                this._markSolveDataMutation();
-            }
-            throw error;
-        }
+    }
 
-        if (this._sessions.length === 0) {
-            await this._createDefault({
-                scrambleType: deletedSessionSnapshot?.scrambleType ?? getLegacyScrambleTypeFallback(),
-                sessionSettings: settings.getSessionSettingsForNewSession(),
-            });
-            this._activeId = this._sessions[0].id;
-            save('activeSessionId', this._activeId);
-            settings.setActiveSessionContext(this._activeId, this.getActiveSession()?.settings || {});
-            this.emit('sessionDeleted', {
-                id,
-                solveIds: deletedSolveIds,
-            });
-            this.emit('sessionChanged', this._activeId);
-        } else {
-            if (this._activeId === id) {
-                await this.setActiveSession(this._sessions[0].id);
-            }
-            this.emit('sessionDeleted', {
-                id,
-                solveIds: deletedSolveIds,
-            });
+    // Only order edits to the same session. Settings have their own replay queue.
+    async _editSession(session, edit) {
+        if (!session) return false;
+        const { id } = session;
+        const previous = this._metadataWrites.get(id);
+        const run = async () => {
+            if (this._reservedSessionId === id || (previous && this.getSessionById(id) !== session)) return false;
+            return edit(session);
+        };
+        const write = previous ? previous.then(run, run) : run();
+        this._metadataWrites.set(id, write);
+        try {
+            return await this._trackSessionOperation(write);
+        } finally {
+            if (this._metadataWrites.get(id) === write) this._metadataWrites.delete(id);
         }
     }
 
-    async waitForPendingSolvePersistence({ throwOnError = false } = {}) {
-        while (this._pendingSolvePersistence.size > 0) {
-            await Promise.allSettled(Array.from(this._pendingSolvePersistence));
+    renameSession(id, name) {
+        return this._editSession(this.getSessionById(id), async session => {
+            if (!await this._persistSessionMetadata({ id, name })) return false;
+            session.name = name;
+            this._notifySession('sessionUpdated', id);
+            return true;
+        });
+    }
+
+    setSessionScrambleType(id, scrambleType, { shouldApply = null } = {}) {
+        return this._editSession(this.getSessionById(id), async session => {
+            const nextType = sanitizeSessionScrambleType(scrambleType);
+            if (session.scrambleType === nextType || (shouldApply && !shouldApply())) return false;
+            if (!await this._persistSessionMetadata({ id, scrambleType: nextType })) return false;
+            if (shouldApply && !shouldApply()) {
+                // A cancelled retry must restore its own write before the next
+                // puzzle selection runs, even if it selects the same type.
+                try {
+                    await this._persistSessionMetadata({ id, scrambleType: session.scrambleType });
+                } catch (error) {
+                    session.scrambleType = nextType;
+                    this._notifySession('sessionUpdated', id);
+                    this.emit('sessionRefreshFailed', error);
+                    throw error;
+                }
+                return false;
+            }
+            session.scrambleType = nextType;
+            this._notifySession('sessionUpdated', id);
+            return true;
+        });
+    }
+
+    async _prepareSessionDeletion(session, active) {
+        const { id, solveCount, storageRevision } = session;
+        const pendingWrites = this._pendingSolvePersistence.size > 0;
+        // A stale inactive detail cache has no authoritative list. Only use
+        // storage as the starting point if this is the very first read.
+        if (!active && session.solvesLoaded && session.storageDiverged && !pendingWrites) {
+            const stored = await db.getSolveIdsBySessionWithMeta(id);
+            return {
+                solveIds: stored.solveIds,
+                expectedCount: stored.solveIds.length,
+                expectedRevision: stored.storageRevision,
+            };
         }
-        if (throwOnError && this._failedSolvePersistence.size > 0) {
+
+        // The count already includes optimistic local edits. Only their own
+        // committed revision increments may advance the deletion baseline.
+        const source = { id, storageRevision };
+        if (pendingWrites) {
+            this._pendingDeletion = source;
+            try {
+                await this.waitForPendingSolvePersistence();
+            } finally {
+                this._pendingDeletion = null;
+            }
+        }
+        const solveIds = session.solvesLoaded && !session.storageDiverged
+            ? session.solves.map(solve => solve?.id).filter(Boolean)
+            : await db.getSolveIdsBySession(id);
+        return { solveIds, expectedCount: solveCount, expectedRevision: source.storageRevision };
+    }
+
+    deleteSession(id) {
+        return this._changeSessionList('delete', async () => {
+            const deleted = this.getSessionById(id);
+            if (!deleted) return false;
+            this._reservedSessionId = id;
+            const active = this._activeId === id;
+            if (active || this._activation?.id === id) this.cancelPendingActivation();
+            const { solveIds, expectedCount, expectedRevision } = await this._prepareSessionDeletion(deleted, active);
+
+            // Never make removal durable while the next session could still fail to load.
+            const successor = active ? this._sessions.find(session => session !== deleted) : null;
+            if (successor && !await this._loadSolvesFor(successor.id)) return false;
+            const initial = active && !successor ? this._newSession('Session 1', deleted.scrambleType, 0) : null;
+            const removed = await this._enqueueSolvePersistence(() => db.deleteSession(id, {
+                expectedCount,
+                expectedRevision,
+                successor: successor && {
+                    id: successor.id, solveCount: successor.solveCount, storageRevision: successor.storageRevision,
+                },
+                createDefault: initial && this._serializeSession(initial),
+            }), {
+                retryOnFailure: false,
+                sessionIds: [id],
+                warningMessage: 'Could not persist session solve deletion:',
+            });
+            if (!removed) {
+                this.emit('sessionMissing', { id, name: deleted.name });
+                return false;
+            }
+
+            this._sessions = this._sessions.filter(session => session !== deleted);
+            if (initial) this._sessions.push(initial);
+            this._markSolveDataMutation({ affectsStats: active });
+            try {
+                if (active) this._commitActiveSession(successor || initial, { durable: true });
+            } finally {
+                this._notifySession('sessionDeleted', { id, solveIds });
+            }
+            return true;
+        });
+    }
+
+    async waitForPendingSolvePersistence({ throwOnError = false, includeSessions = false } = {}) {
+        // Hydration itself waits for solves. Only outer export/reload barriers
+        // should also wait for session work, otherwise a read waits on itself.
+        while (this._pendingSolvePersistence.size || (includeSessions && this._pendingSessionOperations.size)) {
+            const pending = Array.from(this._pendingSolvePersistence);
+            if (includeSessions) pending.push(...this._pendingSessionOperations);
+            await Promise.allSettled(pending);
+        }
+        if (throwOnError && (this._failedSolvePersistence.size > 0 || this._activeIdSaveFailed)) {
             throw new Error('Some changes have not been saved. Retry saving before reloading.');
         }
     }
@@ -756,6 +850,7 @@ class SessionManager extends EventEmitter {
         const recoverableCount = Array.from(this._unsavedSolves.values()).filter((solve) => missingIds.has(solve.sessionId)).length;
         return {
             failedCount: this._failedSolvePersistence.size,
+            activeIdSaveFailed: this._activeIdSaveFailed,
             unsavedCount: this._unsavedSolves.size,
             recoverableCount,
             missingSession: recoverableCount > 0,
@@ -775,6 +870,10 @@ class SessionManager extends EventEmitter {
     }
 
     async retryFailedSolvePersistence() {
+        if (this._activeIdSaveFailed) {
+            this._activeIdSaveFailed = !save('activeSessionId', this._activeId);
+            this.emit('saveStateChanged');
+        }
         const retry = this._enqueueSolvePersistence(async () => {
             const failedDeletedSessionErrors = new Map();
             let firstDeferredError = null;
@@ -789,6 +888,9 @@ class SessionManager extends EventEmitter {
                 try {
                     const result = await operation.taskFn();
                     this._failedSolvePersistence.delete(operation);
+                    // Retrying an insert removes it from the unsaved overlay.
+                    // A read begun before the retry must fetch the new revision.
+                    this._markSolveDataMutation({ affectsStats: false });
                     operation.onPersisted?.(result);
                 } catch (error) {
                     this._failedSolvePersistence.set(operation, error);
@@ -805,17 +907,19 @@ class SessionManager extends EventEmitter {
             if (firstDeferredError) throw firstDeferredError;
         }, { retryOnFailure: false, allowFailed: true });
         await retry;
+        if (this._activeIdSaveFailed) throw new Error('Could not save the selected session.');
     }
 
-    async recoverUnsavedSolves() {
-        let recoveredSession = null;
-        const recovery = this._enqueueSolvePersistence(async () => {
+    recoverUnsavedSolves() {
+        return this._changeSessionList('recover', () => this._enqueueSolvePersistence(async () => {
             const deletedSessionIds = new Set(Array.from(this._failedSolvePersistence.values())
                 .filter((error) => error?.code === 'SESSION_DELETED')
                 .map((error) => error.sessionId));
             const first = Array.from(this._unsavedSolves.values()).find((solve) => deletedSessionIds.has(solve.sessionId));
             if (!first) return 0;
+            this.cancelPendingActivation();
             const originalSessionId = first.sessionId;
+            this._reservedSessionId = originalSessionId;
             // Recover one original session at a time so different puzzle types stay separate.
             const originals = Array.from(this._unsavedSolves.values()).filter((solve) => solve.sessionId === originalSessionId);
             const source = this.getSessionById(originalSessionId) || this._recoverySessionMetadata.get(originalSessionId);
@@ -854,16 +958,13 @@ class SessionManager extends EventEmitter {
             setSessionSolves(session, copies, true, { storageChunksCanonical: true });
             this._sessions.push(session);
             this._markSolveDataMutation();
-            recoveredSession = session;
-            this.emit('solvesRecovered', originals);
-            this.emit('solveMoved', { solves: originals, toSessionId: session.id });
-            originals.forEach((solve) => this.emit('solvePersisted', solve));
-            this.emit('saveStateChanged');
+            this._commitActiveSession(session, { durable: true });
+            this._notifySession('solvesRecovered', originals);
+            this._notifySession('solveMoved', { solves: originals, toSessionId: session.id });
+            originals.forEach((solve) => this._notifySession('solvePersisted', solve));
+            this._notifySession('saveStateChanged');
             return originals.length;
-        }, { retryOnFailure: false, allowFailed: true });
-        const count = await recovery;
-        if (recoveredSession) await this.setActiveSession(recoveredSession.id);
-        return count;
+        }, { retryOnFailure: false, allowFailed: true }));
     }
 
     async getTrainerCaseSolvesSnapshot(trainerId) {
@@ -971,6 +1072,8 @@ class SessionManager extends EventEmitter {
         trainerCase = null,
         scrambleType = null,
     } = {}) {
+        if (this.isReplacingSession()) throw new Error('Wait for session replacement before recording a solve.');
+        this.cancelPendingActivation();
         const session = this.getActiveSession();
         this._markSolveDataMutation();
         const normalizedPhaseSplits = Array.isArray(phaseSplits)
@@ -1011,6 +1114,17 @@ class SessionManager extends EventEmitter {
         return solve;
     }
 
+    _recordSolveRevision(session, revision) {
+        if (!Number.isFinite(revision)) return;
+        const source = this._pendingDeletion;
+        // A gap includes another writer. Keep the older expectation so the
+        // delete transaction rejects even after further local saves succeed.
+        if (source?.id === session.id && revision === source.storageRevision + 1) {
+            source.storageRevision = revision;
+        }
+        session.storageRevision = revision;
+    }
+
     _persistAddedSolve(session, solve) {
         const persistedSolve = cloneSolveForPersistence(solve);
         this._enqueueSolvePersistence(async () => {
@@ -1036,7 +1150,7 @@ class SessionManager extends EventEmitter {
                     session.storageDiverged = true;
                     session.storageChunksCanonical = false;
                 }
-                session.storageRevision = result.storageRevision;
+                this._recordSolveRevision(session, result.storageRevision);
             } else {
                 if (this._deletedUnsavedSolveIds.has(solve.id)) {
                     this._deletedUnsavedSolveIds.delete(solve.id);
@@ -1090,7 +1204,7 @@ class SessionManager extends EventEmitter {
         const location = this._findSolveLocation(solveId);
         const solve = location?.solve;
         let session = location?.session;
-        if (!solve || !session) return null;
+        if (!solve || !session || session.id === this._reservedSessionId) return null;
         this._markSolveDataMutation();
         solve.penalty = solve.penalty === penalty ? null : penalty;
         if (this._unsavedSolves.has(solveId)) this._persistUnsavedSolves();
@@ -1109,7 +1223,7 @@ class SessionManager extends EventEmitter {
                     session.storageDiverged = true;
                     session.storageChunksCanonical = false;
                 }
-                session.storageRevision = result.storageRevision;
+                this._recordSolveRevision(session, result.storageRevision);
             } else {
                 session.storageDiverged = true;
                 session.storageChunksCanonical = false;
@@ -1134,7 +1248,7 @@ class SessionManager extends EventEmitter {
         const location = this._findSolveLocation(solveId);
         const solve = location?.solve;
         let session = location?.session;
-        if (!solve || !session) return;
+        if (!solve || !session || session.id === this._reservedSessionId) return;
         this._markSolveDataMutation({ affectsStats: false });
         solve.comment = comment;
         if (this._unsavedSolves.has(solveId)) this._persistUnsavedSolves();
@@ -1153,7 +1267,7 @@ class SessionManager extends EventEmitter {
                     session.storageDiverged = true;
                     session.storageChunksCanonical = false;
                 }
-                session.storageRevision = result.storageRevision;
+                this._recordSolveRevision(session, result.storageRevision);
             } else {
                 session.storageDiverged = true;
                 session.storageChunksCanonical = false;
@@ -1176,7 +1290,7 @@ class SessionManager extends EventEmitter {
     deleteSolve(solveId) {
         const location = this._findSolveLocation(solveId);
         const session = location?.session;
-        if (!session) return;
+        if (!session || session.id === this._reservedSessionId) return;
         const solveIndex = location.index;
         if (solveIndex < 0) return;
         if (this._unsavedSolves.has(solveId)
@@ -1229,9 +1343,7 @@ class SessionManager extends EventEmitter {
                     fallbackDeletedIds: [solveId],
                 },
             ]);
-            if (Number.isFinite(result?.revisions?.[session.id])) {
-                session.storageRevision = result.revisions[session.id];
-            }
+            this._recordSolveRevision(session, result?.revisions?.[session.id]);
             if (result?.fallbackUsed?.[session.id]) {
                 session.storageDiverged = true;
                 session.storageChunksCanonical = false;
@@ -1255,6 +1367,7 @@ class SessionManager extends EventEmitter {
         const targetSession = this._sessions.find((session) => session.id === targetSessionId);
 
         if (!sourceSession || !targetSession || sourceSession.id === targetSession.id) return null;
+        if (sourceSession.id === this._reservedSessionId || targetSessionId === this._reservedSessionId) return null;
 
         const sourceIndex = location.index;
         if (sourceIndex === -1) return null;
@@ -1340,12 +1453,8 @@ class SessionManager extends EventEmitter {
                         },
                 ];
                 const result = await db.commitBulkSessionChanges(dbOps, { requireAllSessions: true });
-                if (Number.isFinite(result?.revisions?.[sourceSession.id])) {
-                    sourceSession.storageRevision = result.revisions[sourceSession.id];
-                }
-                if (Number.isFinite(result?.revisions?.[targetSession.id])) {
-                    targetSession.storageRevision = result.revisions[targetSession.id];
-                }
+                this._recordSolveRevision(sourceSession, result?.revisions?.[sourceSession.id]);
+                this._recordSolveRevision(targetSession, result?.revisions?.[targetSession.id]);
                 if (result?.fallbackUsed?.[sourceSession.id]) {
                     sourceSession.storageDiverged = true;
                     sourceSession.storageChunksCanonical = false;
@@ -1399,7 +1508,7 @@ class SessionManager extends EventEmitter {
 
     async bulkDeleteSolves(solveIds, { onProgress = null } = {}) {
         const session = this.getActiveSession();
-        if (!session) return 0;
+        if (!session || session.id === this._reservedSessionId) return 0;
 
         const solveIdSet = solveIds instanceof Set ? solveIds : new Set(solveIds);
         if (solveIdSet.size === 0) return 0;
@@ -1479,9 +1588,7 @@ class SessionManager extends EventEmitter {
                         });
                     },
                 });
-                if (Number.isFinite(result?.revisions?.[session.id])) {
-                    session.storageRevision = result.revisions[session.id];
-                }
+                this._recordSolveRevision(session, result?.revisions?.[session.id]);
                 if (result?.fallbackUsed?.[session.id]) {
                     session.storageDiverged = true;
                     session.storageChunksCanonical = false;
@@ -1520,6 +1627,7 @@ class SessionManager extends EventEmitter {
         const targetSession = this._sessions.find((session) => session.id === targetSessionId);
 
         if (!sourceSession || !targetSession || sourceSession.id === targetSession.id) return 0;
+        if (sourceSession.id === this._reservedSessionId || targetSessionId === this._reservedSessionId) return 0;
 
         const solveIdSet = solveIds instanceof Set ? solveIds : new Set(solveIds);
         if (solveIdSet.size === 0) return 0;
@@ -1660,12 +1768,8 @@ class SessionManager extends EventEmitter {
                         });
                     },
                 });
-                if (Number.isFinite(result?.revisions?.[sourceSession.id])) {
-                    sourceSession.storageRevision = result.revisions[sourceSession.id];
-                }
-                if (Number.isFinite(result?.revisions?.[targetSession.id])) {
-                    targetSession.storageRevision = result.revisions[targetSession.id];
-                }
+                this._recordSolveRevision(sourceSession, result?.revisions?.[sourceSession.id]);
+                this._recordSolveRevision(targetSession, result?.revisions?.[targetSession.id]);
                 if (result?.fallbackUsed?.[sourceSession.id]) {
                     sourceSession.storageDiverged = true;
                     sourceSession.storageChunksCanonical = false;

@@ -9,13 +9,16 @@ export function createStorageHarness() {
         objectStoreNames: { contains: (name) => name in stores },
         close() {},
         transaction(names) {
+            let aborted = false;
             const tx = {
+                abort() { aborted = true; },
                 objectStoreNames: { contains: (name) => [names].flat().includes(name) },
                 objectStore(name) {
                     const records = stores[name];
                     const request = (callback) => {
                         const req = {};
                         queueMicrotask(() => {
+                            if (aborted) return;
                             req.result = callback();
                             req.onsuccess?.({ target: req });
                         });
@@ -30,13 +33,19 @@ export function createStorageHarness() {
                         getAll: (range) => request(() => recordRead([...records.entries()]
                             .filter(([key]) => inRange(key, range)).sort(([a], [b]) => a < b ? -1 : 1).map(([, row]) => row))),
                         count: () => request(() => records.size),
-                        openCursor: () => {
+                        index(field) {
+                            return { openCursor: range => this.openCursor(range, field) };
+                        },
+                        openCursor: (range, field = 'id') => {
                             const req = {};
-                            const rows = [...records.values()];
+                            const rows = [...records.values()].filter(row => inRange(row[field], range));
                             let index = 0;
                             const next = () => queueMicrotask(() => {
-                                req.result = index < rows.length ? {
-                                    value: recordRead([rows[index++]])[0],
+                                if (aborted) return;
+                                const row = rows[index++];
+                                req.result = row ? {
+                                    value: recordRead([row])[0],
+                                    delete: () => request(() => records.delete(row.id)),
                                     continue: next,
                                 } : null;
                                 req.onsuccess?.({ target: req });
@@ -44,6 +53,11 @@ export function createStorageHarness() {
                             next();
                             return req;
                         },
+                        add: (row) => request(() => {
+                            if (records.has(row.id)) return tx.abort();
+                            records.set(row.id, structuredClone(row));
+                            return row.id;
+                        }),
                         put: (row) => request(() => {
                             if (name === 'solveChunks') writes.push({ sessionId: row.sessionId, chunkIndex: row.chunkIndex });
                             records.set(row.id, structuredClone(row));
@@ -59,7 +73,7 @@ export function createStorageHarness() {
                 },
             };
             // All requests and dependent requests settle in microtasks first.
-            setTimeout(() => tx.oncomplete?.(), 0);
+            setTimeout(() => aborted ? tx.onabort?.({ target: tx }) : tx.oncomplete?.(), 0);
             return tx;
         },
     };
@@ -72,7 +86,10 @@ export function createStorageHarness() {
                 return request;
             },
         },
-        IDBKeyRange: { bound: (lower, upper) => ({ lower, upper }) },
+        IDBKeyRange: {
+            bound: (lower, upper) => ({ lower, upper }),
+            only: value => ({ lower: value, upper: value }),
+        },
         localStorage: {
             getItem: (key) => storage.get(key) ?? null,
             setItem: (key, value) => storage.set(key, String(value)),
