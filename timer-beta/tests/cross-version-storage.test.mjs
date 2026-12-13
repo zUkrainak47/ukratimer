@@ -1,3 +1,4 @@
+import { renderWorker } from '../scripts/offline.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -37,10 +38,13 @@ function createCaches() {
 
 function createWorker(app, caches, windowCount = 1) {
     const url = app === 'regular' ? regularUrl : betaUrl;
-    const source = fs.readFileSync(new URL(app === 'regular' ? '../../sw.js' : '../sw.js', import.meta.url), 'utf8');
+    const source = app === 'regular'
+        ? fs.readFileSync(new URL('../../sw.js', import.meta.url), 'utf8')
+        : renderWorker('current', ['./index.html', './js/app.js?v=current'],
+            path => path === './index.html' ? 'beta' : 'beta module');
     const handlers = new Map();
     const context = vm.createContext({
-        URL, Request, Response, caches,
+        URL, Request, Response, caches, crypto, btoa,
         fetch: async () => { throw new Error('Offline'); },
         self: {
             location: new URL(`${url}sw.js`),
@@ -84,7 +88,8 @@ test('regular and beta activation preserve each other, shared legacy caches, and
     for (const [worker, url, label] of [[regular, regularUrl, 'regular'], [beta, betaUrl, 'beta']]) {
         const cache = await caches.open(worker.cacheName);
         await cache.put(url, new Response(label));
-        await cache.put(`${url}js/app.js?v=current`, new Response(`${label} module`));
+        await cache.put(`${url}index.html`, new Response(label, { headers: { 'Content-Type': 'text/html' } }));
+        await cache.put(`${url}js/app.js?v=current`, new Response(`${label} module`, { headers: { 'Content-Type': 'text/javascript' } }));
         await caches.open(`ukratimer-${label}-app-vold`);
         await caches.open(`ukratimer-${label}-runtime-vold`);
     }

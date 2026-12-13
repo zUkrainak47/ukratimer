@@ -52,6 +52,12 @@ Run `node --test tests/session-operations.test.mjs` for deferred reads, write fa
 
 The regular app can write without changing a storage revision. Count checks catch an intervening append. Equal-count legacy edits and settings in another tab can still require a reload. There is no cross-tab lock or atomic commit spanning IndexedDB and localStorage.
 
+## Phase 2A.1b offline integrity
+
+A one-response HTTP 200 HTML substitution for the classic worker reproduced the persistent scramble failure in a local Chromium upgrade. HTTP 503 left the old client working. The original development incident has no confirmed cause. The [offline contract](ARCHITECTURE.md#offline-asset-integrity-and-recovery-phase-2a1b) covers installation, runtime repair and browser lifecycle limits.
+
+Run `npm run build` then `npx playwright test e2e/update.spec.ts --project=built`. The two-release server exercises rejected installs, cache write failure, a successful retry, retained tabs, offline solves and selection state, fresh 3×3 workers, deliberate cache damage and the Vite retirement script. For release acceptance also check a previously affected profile with synthetic data, idle update acceptance, a second older tab and offline startup. Verify deployed MIME types and exact bytes after any proxy transformations. Keep preview and development separate. A stale local registration needs an online update check and may need a manual reload once idle.
+
 ## Remaining boundaries and risks
 
 - `js/app.js` still has roughly 18,100 lines. It owns keyboard routing, much of history and focus, menus, panel layout, theme application, settings, timer UI, hardware orchestration, session controls, graphs and battles. Shared confirm and solve details remain in `js/modal.js`.

@@ -7907,12 +7907,28 @@ async function loadNewScramble() {
     } catch (error) {
         if (requestId !== scrambleUiRequestId) return '';
         console.error('Failed to load scramble:', error);
-        clearStructuredScrambleLayout(el);
-        el.textContent = 'Scrambler unavailable';
-        el.classList.remove('loading');
+        showScrambleRetry(el, requestId);
     } finally {
         window.clearTimeout(loadingTimer);
     }
+}
+
+function showScrambleRetry(el, requestId) {
+    clearStructuredScrambleLayout(el);
+    el.classList.remove('loading');
+    el.textContent = 'Scrambler unavailable. Check your connection or apply any update. ';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn btn-primary';
+    retry.textContent = 'Retry';
+    retry.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (requestId !== scrambleUiRequestId || !canOpenSettingsPanel()
+            || battleManager.isJoined() || isBattleEnvironmentActive) return;
+        retry.disabled = true;
+        void loadNewScramble();
+    });
+    el.append(retry);
 }
 
 function syncInitialScrambleUI() {
@@ -8085,9 +8101,7 @@ async function loadNextScramble({ preserveManualTimeFocus = false } = {}) {
     } catch (error) {
         if (requestId !== scrambleUiRequestId) return false;
         console.error('Failed to load next scramble:', error);
-        clearStructuredScrambleLayout(textEl);
-        textEl.textContent = 'Scrambler unavailable';
-        textEl.classList.remove('loading');
+        showScrambleRetry(textEl, requestId);
         return false;
     } finally {
         window.clearTimeout(loadingTimer);
