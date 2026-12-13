@@ -58,6 +58,12 @@ A one-response HTTP 200 HTML substitution for the classic worker reproduced the 
 
 Run `npm run build` then `npx playwright test e2e/update.spec.ts --project=built`. The two-release server exercises rejected installs, cache write failure, a successful retry, retained tabs, offline solves and selection state, fresh 3×3 workers, deliberate cache damage and the Vite retirement script. For release acceptance also check a previously affected profile with synthetic data, idle update acceptance, a second older tab and offline startup. Verify deployed MIME types and exact bytes after any proxy transformations. Keep preview and development separate. A stale local registration needs an online update check and may need a manual reload once idle.
 
+## Phase 2A.1c build visibility and manual checks
+
+Implementation complete for independent assessment. [Settings → Interface → Changelog](ARCHITECTURE.md#build-visibility-and-manual-checks-phase-2a1c) shows the running build and checks the hosted release on demand. The typed monitor shares automatic detection and the guarded reload with the existing notice. Phase 2A.2 is the next planned migration, covering session controls.
+
+Run `node --test tests/service-worker-update.test.mjs` and `npx vitest run src/app/updates.test.ts src/features/updates` for lifecycle, validation, timeout, conflict and reload guards. Run `npm run build` then `npx playwright test e2e/update.spec.ts --project=built` for host requests under a controller, copying, offline and failed-install retries, dismissal, Retry save, older tabs, development and compact layouts. Use `npm run verify` and the [combined-site checks](../DEPLOYMENT.md#verify-from-a-clean-git-checkout) before release. Check real devices and deployment cache behavior separately.
+
 ## Remaining boundaries and risks
 
 - `js/app.js` still has roughly 18,100 lines. It owns keyboard routing, much of history and focus, menus, panel layout, theme application, settings, timer UI, hardware orchestration, session controls, graphs and battles. Shared confirm and solve details remain in `js/modal.js`.

@@ -1,4 +1,4 @@
-import { registerServiceWorker } from '../src/app/updates.ts';
+import { browserUpdates } from '../src/app/updates.ts';
 import { createTrainerDialog } from '../src/features/trainers/dialog.ts';
 import { TYPE_PUZZLES, SUBSET_MENU_ORDER } from '../src/domain/scrambles.ts';
 import { timer, State as TimerState } from './timer.js';
@@ -643,6 +643,67 @@ function syncServiceWorkerUpdateToastPlacement() {
     }
 }
 
+async function reloadForUpdate(registration, targetWorker) {
+    if (_swUpdateReloadPending || !canOpenSettingsPanel()) return false;
+    const toast = document.getElementById('sw-update-toast');
+    const reloadBtn = toast?.querySelector('.sw-update-toast-reload');
+    const label = toast?.querySelector('.sw-update-toast-label');
+    _swUpdateReloadPending = true;
+    syncServiceWorkerUpdateToastState();
+    if (reloadBtn) reloadBtn.textContent = 'Saving...';
+    const waitForPendingSaves = () => Promise.all([
+        sessionManager.waitForPendingSolvePersistence({ throwOnError: true, includeSessions: true }),
+        settings.waitForPendingSessionSettingsPersistence({ throwOnError: true }),
+    ]);
+
+    try {
+        await waitForPendingSaves();
+        if (!canOpenSettingsPanel()) throw new Error('The timer is active. Try reloading after the solve.');
+        if (reloadBtn) reloadBtn.textContent = 'Reloading...';
+
+        const waitingWorker = registration?.waiting;
+        if (targetWorker && targetWorker !== (waitingWorker || navigator.serviceWorker.controller)) {
+            throw new Error('The update changed. Check again.');
+        }
+        if (waitingWorker) {
+            await new Promise((resolve, reject) => {
+                let timeoutId;
+                const cleanup = () => {
+                    window.clearTimeout(timeoutId);
+                    navigator.serviceWorker.removeEventListener('controllerchange', finish);
+                };
+                const finish = () => {
+                    cleanup();
+                    resolve();
+                };
+                navigator.serviceWorker.addEventListener('controllerchange', finish, { once: true });
+                timeoutId = window.setTimeout(finish, 1500);
+                try {
+                    waitingWorker.postMessage({ type: 'SKIP_WAITING' });
+                } catch (error) {
+                    cleanup();
+                    reject(error);
+                }
+            });
+        }
+
+        // Changes can also be queued while the new worker is activating.
+        await waitForPendingSaves();
+        if (!canOpenSettingsPanel()) throw new Error('The timer is active. Try reloading after the solve.');
+        window.location.reload();
+        return true;
+    } catch (error) {
+        _swUpdateReloadPending = false;
+        console.warn('Unable to finish saving before update reload:', error);
+        if (label) label.textContent = canOpenSettingsPanel()
+            ? 'Reload failed. Check unsaved changes and retry.'
+            : 'Finish or cancel the current solve before reloading.';
+        if (reloadBtn) reloadBtn.textContent = 'Reload';
+        syncServiceWorkerUpdateToastState();
+        return false;
+    }
+}
+
 function showServiceWorkerUpdateToast(registration = null, targetWorker = null) {
     if (typeof document === 'undefined' || _swUpdateReloadPending) return;
     const workerKey = targetWorker || registration?.waiting || navigator.serviceWorker?.controller || 'controllerchange';
@@ -667,57 +728,8 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
     reloadBtn.type = 'button';
     reloadBtn.className = 'sw-update-toast-reload';
     reloadBtn.textContent = 'Reload';
-    reloadBtn.addEventListener('click', async () => {
-        if (reloadBtn.disabled || !canOpenSettingsPanel()) return;
-        _swUpdateReloadPending = true;
-        reloadBtn.disabled = true;
-        reloadBtn.textContent = 'Saving...';
-        const waitForPendingSaves = () => Promise.all([
-            sessionManager.waitForPendingSolvePersistence({ throwOnError: true, includeSessions: true }),
-            settings.waitForPendingSessionSettingsPersistence({ throwOnError: true }),
-        ]);
-
-        try {
-            await waitForPendingSaves();
-            if (!canOpenSettingsPanel()) throw new Error('The timer is active. Try reloading after the solve.');
-            reloadBtn.textContent = 'Reloading...';
-
-            const waitingWorker = registration?.waiting;
-            if (waitingWorker) {
-                await new Promise((resolve, reject) => {
-                    let timeoutId;
-                    const cleanup = () => {
-                        window.clearTimeout(timeoutId);
-                        navigator.serviceWorker.removeEventListener('controllerchange', finish);
-                    };
-                    const finish = () => {
-                        cleanup();
-                        resolve();
-                    };
-                    navigator.serviceWorker.addEventListener('controllerchange', finish, { once: true });
-                    timeoutId = window.setTimeout(finish, 1500);
-                    try {
-                        waitingWorker.postMessage({ type: 'SKIP_WAITING' });
-                    } catch (error) {
-                        cleanup();
-                        reject(error);
-                    }
-                });
-            }
-
-            // Changes can also be queued while the new worker is activating.
-            await waitForPendingSaves();
-            if (!canOpenSettingsPanel()) throw new Error('The timer is active. Try reloading after the solve.');
-            window.location.reload();
-        } catch (error) {
-            _swUpdateReloadPending = false;
-            console.warn('Unable to finish saving before update reload:', error);
-            label.textContent = canOpenSettingsPanel()
-                ? 'Reload failed. Check unsaved changes and retry.'
-                : 'Finish or cancel the current solve before reloading.';
-            reloadBtn.textContent = 'Reload';
-            syncServiceWorkerUpdateToastState();
-        }
+    reloadBtn.addEventListener('click', () => {
+        if (!reloadBtn.disabled) return reloadForUpdate(registration, targetWorker);
     });
 
     const dismissBtn = document.createElement('button');
@@ -741,7 +753,37 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
     window.requestAnimationFrame(() => toast.classList.add('visible'));
 }
 
-const APP_BUILD_ID = document.querySelector('meta[name=ukra-build]')?.content;
+const APP_BUILD_ID = document.querySelectorAll('meta[name=ukra-build]').length === 1
+    ? document.querySelector('meta[name=ukra-build]').content
+    : undefined;
+const updates = browserUpdates(APP_BUILD_ID, import.meta.env.DEV, (registration, worker) => {
+    if (worker) showServiceWorkerUpdateToast(registration, worker);
+    else if (!_swUpdateReloadPending) {
+        document.getElementById('sw-update-toast')?.remove();
+        scheduleViewportLayoutSync();
+    }
+}, reloadForUpdate);
+
+let buildPanel;
+function showBuildPanel() {
+    const target = document.getElementById('changelog-build');
+    buildPanel ??= import('../src/features/updates/panel.ts')
+        .then(({ render }) => {
+            target.replaceChildren();
+            return render(target, updates);
+        })
+        .catch((error) => {
+            buildPanel = null;
+            target.textContent = [updates.running, 'Update controls unavailable.'].filter(Boolean).join(' · ');
+            console.warn('Unable to load build information:', error);
+        });
+}
+
+window.addEventListener('pagehide', (event) => {
+    if (event.persisted) return;
+    updates.dispose();
+    void buildPanel?.then(dispose => dispose?.());
+});
 
 // ──── Solves table virtualization state ────
 const TABLE_ROW_HEIGHT = 30; // px per row, matches CSS
@@ -2525,10 +2567,14 @@ function openChangelogOverlay({ isSwitching = false } = {}) {
 
     if (!isSwitching) pushHistoryState();
     renderChangelogEntries();
+    updates.clearCurrentResult();
+    showBuildPanel();
+    changelogOverlayEl.querySelector('.changelog-modal-body').scrollTop = 0;
     changelogOverlayEl.classList.add('active');
     changelogOverlayEl.setAttribute('aria-hidden', 'false');
     markChangelogSeen();
     blurManualTimeInput();
+    getEl('changelog-close').focus({ preventScroll: true });
     return true;
 }
 
@@ -2537,8 +2583,8 @@ function closeChangelogOverlay({ isPopState = false, isSwitching = false } = {})
     if (!isPopState && !isSwitching) backToDismiss();
 
     changelogOverlayEl.classList.remove('active');
-    changelogOverlayEl.setAttribute('aria-hidden', 'true');
     if (document.activeElement) document.activeElement.blur();
+    changelogOverlayEl.setAttribute('aria-hidden', 'true');
 }
 
 function ensureGraphOverlayModal() {
@@ -6378,7 +6424,7 @@ function scheduleIdleTaskWhenNotSolving(task, { idleTimeout = 2500, fallbackDela
 function scheduleDeferredServiceWorkerRegistration() {
     const start = () => {
         scheduleIdleTaskWhenNotSolving(() => {
-            void registerServiceWorker(APP_BUILD_ID, showServiceWorkerUpdateToast);
+            void updates.start();
         }, { idleTimeout: 2500, fallbackDelay: 1000 });
     };
 
@@ -9353,7 +9399,7 @@ function initKeyboardShortcuts() {
 
     document.addEventListener('keydown', (e) => {
         if (e.defaultPrevented) return;
-        if (isDailyStreakModalOpen() || trainerDialog?.isOpen()) return;
+        if (isDailyStreakModalOpen() || trainerDialog?.isOpen() || isChangelogOpen()) return;
 
         const slashShortcutPressed = isSlashShortcut(e);
         const isShortcutHelpKey = slashShortcutPressed && (e.ctrlKey || e.metaKey);
@@ -14374,7 +14420,18 @@ function initChangelogControls() {
     });
 
     document.addEventListener('keydown', (event) => {
-        if (event.code !== 'Escape' || !isChangelogOpen()) return;
+        if (!isChangelogOpen()) return;
+        if (event.key === 'Tab' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            // The lazy panel can add, remove or disable controls between keystrokes.
+            const controls = Array.from(changelogOverlayEl.querySelectorAll('button:enabled, input:enabled'))
+                .filter(el => el.tabIndex >= 0 && el.getAttribute('aria-disabled') !== 'true' && el.getClientRects().length);
+            if (event.shiftKey) controls.reverse();
+            const next = controls.indexOf(document.activeElement) + 1;
+            event.preventDefault();
+            (controls[next] ?? controls[0])?.focus();
+            return;
+        }
+        if (event.code !== 'Escape') return;
         event.preventDefault();
         event.stopImmediatePropagation();
         closeChangelogOverlay();
