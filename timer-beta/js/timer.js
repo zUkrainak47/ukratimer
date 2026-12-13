@@ -194,7 +194,7 @@ class Timer extends EventEmitter {
 
             if (this._inspectionEnabled() && e.code === 'Space' && (this.state === State.IDLE || this.state === State.STOPPED)) {
                 e.preventDefault();
-                if (this._spaceDown) return;
+                if (this._spaceDown || this._shouldBlockStart()) return;
                 this._spaceDown = true;
                 this._armInspection();
             }

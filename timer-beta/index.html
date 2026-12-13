@@ -38,6 +38,15 @@
 
   <!-- Early cold-boot scramble worker kick: starts generating first WCA scramble in parallel with CSS/JS -->
   <script>
+    // A failed module graph cannot show the in-app retry or update notice.
+    window.addEventListener('error', (event) => {
+      if (!(event.target instanceof HTMLScriptElement) || event.target.type !== 'module') return;
+      const message = document.getElementById('scramble-text');
+      if (!message) return;
+      message.classList.remove('loading');
+      message.textContent = 'Timer could not start. Reconnect and reload. If needed, finish saving and close other timer tabs, then reopen online.';
+    }, true);
+
     window.__ukraWorkerUrl = 'js/scramblers/scramble-worker.js';
     (() => {
       if (typeof Worker !== 'function') return;

@@ -125,7 +125,10 @@ export function createTrainerDialog(
     } catch (error) {
       if (request === revision) {
         console.error('Unable to open trainer', error);
-        if (ports.canOpen()) window.alert('Could not load trainer cases. Please try again.');
+        if (ports.canOpen())
+          window.alert(
+            'Could not load trainer cases. Check your connection and try again. If this continues, finish saving and reload.',
+          );
       }
     } finally {
       if (request === revision) opening = false;

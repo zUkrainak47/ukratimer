@@ -14,10 +14,25 @@ function digest(dir, names) {
   return hash.digest('hex').slice(0, 20);
 }
 
-export function renderWorker(build, paths) {
+// The site validator renders from dist. Vite can also build to a temporary directory.
+export function renderWorker(
+  build,
+  paths,
+  readAsset = (path) => readFileSync(join(import.meta.dirname, '../dist', path)),
+) {
+  const assets = paths.map((path) => {
+    let bytes;
+    try {
+      bytes = readAsset(path);
+    } catch (cause) {
+      throw new Error(`Cannot generate complete precache for ${path}`, { cause });
+    }
+    if (!bytes.length) throw new Error(`Empty beta asset: ${path}`);
+    return [path, createHash('sha256').update(bytes).digest('base64')];
+  });
   return readFileSync(new URL('../sw.js', import.meta.url), 'utf8')
     .replaceAll('__BUILD__', build)
-    .replace('/* precache */ []', JSON.stringify(paths));
+    .replace('/* precache */ []', JSON.stringify(assets));
 }
 
 export function offlineBuild() {
@@ -58,6 +73,7 @@ export function offlineBuild() {
         renderWorker(
           id,
           names.map((name) => './' + name.replaceAll('\\', '/')),
+          (path) => readFileSync(join(dir, path)),
         ),
       );
     },

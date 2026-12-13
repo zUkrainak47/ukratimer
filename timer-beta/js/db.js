@@ -623,8 +623,10 @@ export async function updateSession(session) {
         preservedSolveCount = await _countSolvesFromChunkStore(tx.objectStore('solveChunks'), session.id);
     }
 
-    const normalizedSession = _normalizeSessionForStorage(session, null, {
-        storageRevision: existingSession ? _getStorageRevision(existingSession) : _getStorageRevision(session),
+    // Merge the caller's fields in the write transaction. An independent rename,
+    // puzzle change or settings retry must not replay the rest of a stale record.
+    const normalizedSession = _normalizeSessionForStorage({ ...existingSession, ...session }, null, {
+        storageRevision: _getStorageRevision(existingSession),
         chunksCanonical: typeof existingSession?.chunksCanonical === 'boolean'
             ? existingSession.chunksCanonical
             : undefined,
@@ -639,26 +641,61 @@ export async function updateSession(session) {
     return true;
 }
 
-export async function deleteSession(sessionId) {
+export async function deleteSession(sessionId, {
+    createDefault = null, successor = null, expectedCount, expectedRevision,
+} = {}) {
     const db = await openDB();
     const storeNames = _getStoreNames(db, ['sessions', 'solveChunks', 'solves']);
     const tx = db.transaction(storeNames, 'readwrite');
-    tx.objectStore('sessions').delete(sessionId);
-    tx.objectStore('solveChunks').delete(_chunkRange(sessionId));
-
-    if (tx.objectStoreNames.contains('solves')) {
-        const solveStore = tx.objectStore('solves');
-        const index = solveStore.index('sessionId');
-        const cursorRequest = index.openCursor(IDBKeyRange.only(sessionId));
-        cursorRequest.onsuccess = (event) => {
-            const cursor = event.target.result;
-            if (!cursor) return;
-            cursor.delete();
-            cursor.continue();
-        };
+    const sessions = tx.objectStore('sessions');
+    const source = await _requestToPromise(sessions.get(sessionId));
+    if (!source) {
+        await _txComplete(tx);
+        return false;
     }
+    // Regular clients can append without advancing the beta revision.
+    const changed = async (row, count, revision) => {
+        if (!row || (Number.isFinite(revision) && _getStorageRevision(row) !== revision)) return true;
+        if (!Number.isFinite(count)) return false;
+        const storedCount = Number.isFinite(row.solveCount)
+            ? row.solveCount
+            : await _countSolvesFromChunkStore(tx.objectStore('solveChunks'), row.id);
+        return storedCount !== count;
+    };
+    const next = successor && await _requestToPromise(sessions.get(successor.id));
+    if (await changed(source, expectedCount, expectedRevision)
+        || (successor && await changed(next, successor.solveCount, successor.storageRevision))) {
+        const error = new Error('The session or replacement session changed in another tab.');
+        error.code = 'SESSION_CHANGED';
+        throw error;
+    }
+    try {
+        if (createDefault) {
+            sessions.add(_normalizeSessionForStorage(createDefault, 0, {
+                storageRevision: 0, chunksCanonical: true,
+            }));
+        }
+        sessions.delete(sessionId);
+        tx.objectStore('solveChunks').delete(_chunkRange(sessionId));
 
-    return _txComplete(tx);
+        if (tx.objectStoreNames.contains('solves')) {
+            const solveStore = tx.objectStore('solves');
+            const index = solveStore.index('sessionId');
+            const cursorRequest = index.openCursor(IDBKeyRange.only(sessionId));
+            cursorRequest.onsuccess = (event) => {
+                const cursor = event.target.result;
+                if (!cursor) return;
+                cursor.delete();
+                cursor.continue();
+            };
+        }
+    } catch (error) {
+        // A synchronous request setup error does not automatically abort IDB.
+        tx.abort();
+        throw error;
+    }
+    await _txComplete(tx);
+    return true;
 }
 
 // ──── Solves ────
@@ -671,15 +708,21 @@ export async function getSolvesBySession(sessionId) {
     return _flattenSessionChunkSolves(chunks, sessionId);
 }
 
-export async function getSolvesBySessionWithMeta(sessionId) {
+async function _getSessionAndChunks(sessionId) {
     const db = await openDB();
     const tx = db.transaction(['sessions', 'solveChunks'], 'readonly');
     const sessionPromise = _requestToPromise(tx.objectStore('sessions').get(sessionId));
     const chunksPromise = _getChunksFromStore(tx.objectStore('solveChunks'), sessionId);
     const [session, chunks] = await Promise.all([sessionPromise, chunksPromise]);
     await _txComplete(tx);
+    return { session, chunks };
+}
+
+export async function getSolvesBySessionWithMeta(sessionId) {
+    const { session, chunks } = await _getSessionAndChunks(sessionId);
     const flattened = _flattenSessionChunkSolvesWithMeta(chunks, sessionId);
     return {
+        sessionExists: Boolean(session),
         solves: flattened.solves,
         storageChunksCanonical: flattened.storageChunksCanonical,
         storageRevision: _getStorageRevision(session),
@@ -698,16 +741,25 @@ export async function getLatestSolvesBySession(sessionId, limit = SOLVE_CHUNK_SI
     return _flattenSessionChunkSolves(chunks, sessionId).slice(-safeLimit);
 }
 
-export async function getSolveIdsBySession(sessionId) {
-    const db = await openDB();
-    const tx = db.transaction('solveChunks', 'readonly');
-    const chunks = await _getChunksFromStore(tx.objectStore('solveChunks'), sessionId);
-    await _txComplete(tx);
+function _getSolveIdsFromChunks(chunks) {
     return chunks.flatMap((chunk) => (
         (Array.isArray(chunk.solves) ? chunk.solves : [])
             .map((solve) => solve?.id)
             .filter(Boolean)
     ));
+}
+
+export async function getSolveIdsBySession(sessionId) {
+    const db = await openDB();
+    const tx = db.transaction('solveChunks', 'readonly');
+    const chunks = await _getChunksFromStore(tx.objectStore('solveChunks'), sessionId);
+    await _txComplete(tx);
+    return _getSolveIdsFromChunks(chunks);
+}
+
+export async function getSolveIdsBySessionWithMeta(sessionId) {
+    const { session, chunks } = await _getSessionAndChunks(sessionId);
+    return { solveIds: _getSolveIdsFromChunks(chunks), storageRevision: _getStorageRevision(session) };
 }
 
 export async function streamSolvesBySession(sessionId, callback) {

@@ -23,21 +23,32 @@ function deferred() {
 const settle = () => new Promise(setImmediate);
 
 test('activation retains older assets for other tabs and offline navigation prefers the current app', async () => {
-    const swSource = renderWorker('fixture', []);
+    const swSource = renderWorker('fixture', ['./index.html'], () => 'current page');
     const currentName = swSource.match(/const APP_CACHE_NAME = '([^']+)'/)[1];
     const appUrl = 'https://ukratimer.com/timer-beta/';
     const oldModuleUrl = `${appUrl}js/storage.js?v=old`;
+    const oldFont = appUrl + 'resources/fonts/legacy.woff2';
+    const oldIcon = appUrl + 'resources/clock.svg';
+    const oldManifest = appUrl + 'manifest.webmanifest?v=old';
     for (const windowCount of [2, 1]) {
         const oldName = 'ukratimer-beta-app-vold';
         const cachesByName = new Map([
-            [oldName, new Map([[appUrl, 'old page'], [oldModuleUrl, 'old module']])],
-            [currentName, new Map([[appUrl, 'current page']])],
+            [oldName, new Map([
+                [appUrl + 'index.html', new Response('old page')],
+                [oldModuleUrl, new Response('old module', { headers: { 'Content-Type': 'text/javascript' } })],
+                [oldFont, new Response('font')],
+                [oldIcon, new Response('icon')],
+                [oldManifest, new Response('manifest')],
+            ])],
+            [currentName, new Map([
+                [appUrl + 'index.html', new Response('current page', { headers: { 'Content-Type': 'text/html' } })],
+            ])],
             ['ukratimer-user-assets-v1', new Map()],
         ]);
         const handlers = new Map();
         const key = (request) => typeof request === 'string' ? request : request.url;
         const context = vm.createContext({
-            URL, Response,
+            URL, Response, crypto, btoa,
             fetch: async () => { throw new Error('Offline'); },
             self: {
                 location: new URL(`${appUrl}sw.js`),
@@ -51,6 +62,7 @@ test('activation retains older assets for other tabs and offline navigation pref
                 keys: async () => Array.from(cachesByName.keys()),
                 delete: async (name) => cachesByName.delete(name),
                 open: async (name) => ({
+                    keys: async (url) => cachesByName.get(name)?.has(url) ? [new Request(url)] : [],
                     match: async (request) => cachesByName.get(name)?.get(key(request)),
                 }),
                 match: async (request) => {
@@ -66,9 +78,12 @@ test('activation retains older assets for other tabs and offline navigation pref
         await activated;
         assert.equal(cachesByName.has(oldName), windowCount > 1, 'keep old modules while another tab can need them');
         assert.equal(cachesByName.has('ukratimer-user-assets-v1'), true);
-        assert.equal(await (context.installedNavigation ?? context.networkFirstNavigation)({ url: appUrl }), 'current page', 'reloads must use the current offline app, not an earlier cached page');
+        assert.equal(await (await context.installedNavigation()).text(), 'current page', 'reloads must use the current offline app, not an earlier cached page');
         if (windowCount > 1) {
-            assert.equal(await context.cacheFirst({ url: oldModuleUrl }, currentName), 'old module');
+            for (const [url, body] of [[oldModuleUrl, 'old module'], [oldFont, 'font'], [oldIcon, 'icon'], [oldManifest, 'manifest']]) {
+                assert.equal(await (await context.cacheFirst({ url })).text(), body);
+                assert.equal(cachesByName.get(currentName).has(url), false);
+            }
         }
     }
 });
@@ -461,7 +476,7 @@ test('the beta worker reports its embedded build independently of its registrati
     const source = renderWorker('fixture', []);
     const handlers = new Map(), replies = [];
     vm.runInNewContext(source, {
-        self: { addEventListener: (type, handler) => handlers.set(type, handler) },
+        URL, self: { location: new URL('https://ukratimer.com/timer-beta/sw.js?v=old'), addEventListener: (type, handler) => handlers.set(type, handler) },
     });
     handlers.get('message')({ data: { type: 'GET_BUILD_ID' }, ports: [{ postMessage: (reply) => replies.push(reply) }] });
     const expectedBuild = 'fixture';

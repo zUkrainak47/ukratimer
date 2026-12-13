@@ -44,6 +44,20 @@ All four trainers were sampled in Chromium at 15 viewport sizes with default, OL
 
 Phase 1 checkpoint `0ee65da` follows the pre-Vite release `6cd40d4`. Repository-level CI verifies both applications, stages the regular allowlist and built beta together, and checks the combined origin in Chromium. [The deployment runbook](../DEPLOYMENT.md) covers local commands, activation, rollback and cache risks. Infrastructure is prepared locally. Hosted verification, switching the Pages source before merge and accepting the live deployment remain owner steps.
 
+## Phase 2A.1 session operations
+
+The [session contract](ARCHITECTURE.md#session-operations-phase-2a1) lives in the existing manager and database. Keep the two selectors and Alt shortcuts on the same operation path. Timing takes precedence over a pending selection. During replacement, wait to start a solve and reset any physical timer that started early. Retry save repairs a failed active preference after a durable write.
+
+Run `node --test tests/session-operations.test.mjs` for deferred reads, write failures, overlap, retry, recovery and shared-storage checks. Run `npm run build` then `npx playwright test e2e/session.spec.ts --project=built` for real transaction aborts, both selectors, notices, typing, touch inspection and synthetic hardware events. Real device and battle acceptance remain separate.
+
+The regular app can write without changing a storage revision. Count checks catch an intervening append. Equal-count legacy edits and settings in another tab can still require a reload. There is no cross-tab lock or atomic commit spanning IndexedDB and localStorage.
+
+## Phase 2A.1b offline integrity
+
+A one-response HTTP 200 HTML substitution for the classic worker reproduced the persistent scramble failure in a local Chromium upgrade. HTTP 503 left the old client working. The original development incident has no confirmed cause. The [offline contract](ARCHITECTURE.md#offline-asset-integrity-and-recovery-phase-2a1b) covers installation, runtime repair and browser lifecycle limits.
+
+Run `npm run build` then `npx playwright test e2e/update.spec.ts --project=built`. The two-release server exercises rejected installs, cache write failure, a successful retry, retained tabs, offline solves and selection state, fresh 3×3 workers, deliberate cache damage and the Vite retirement script. For release acceptance also check a previously affected profile with synthetic data, idle update acceptance, a second older tab and offline startup. Verify deployed MIME types and exact bytes after any proxy transformations. Keep preview and development separate. A stale local registration needs an online update check and may need a manual reload once idle.
+
 ## Remaining boundaries and risks
 
 - `js/app.js` still has roughly 18,100 lines. It owns keyboard routing, much of history and focus, menus, panel layout, theme application, settings, timer UI, hardware orchestration, session controls, graphs and battles. Shared confirm and solve details remain in `js/modal.js`.
@@ -55,7 +69,7 @@ Phase 1 checkpoint `0ee65da` follows the pre-Vite release `6cd40d4`. Repository-
 
 ## Phase 2 objectives
 
-1. Re-establish the baseline. Start with one bounded UI feature such as session selection. Test create, rename, delete, switch, delayed hydration, rollback and focus before extraction.
+1. For Phase 2A.2, expose committed selection, pending intent, operation results and save status through typed ports. Move the session controls into a Svelte feature using the existing manager. Retain the operation tests and add focus, Back and shortcut parity checks before removing the legacy handlers.
 2. Introduce a typed application composition point. Extract shared modal history, focus restoration and shortcut ownership with tests for stacked dialogs, typing mode, active inspection and mobile Back. Move the trainer's ports out of the legacy shell as these become available.
 3. Move settings, timer presentation, session management and statistics panels to feature-owned Svelte views in small complete slices. Subscribe only to the changes each view needs. Keep the high-frequency display and timing engine isolated. Preserve selected-session and filtered-stat semantics, graph virtualization and deferred panels.
 4. Remove each superseded renderer and its event handlers immediately. Replace the associated source-extraction tests with API and browser tests. Retire `js/app.js` when the last integration is moved.

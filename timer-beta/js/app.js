@@ -246,6 +246,7 @@ function showDailyStreakModal(options = undefined) {
 
 let currentScramble = '';
 let scrambleUiRequestId = 0;
+let sessionPuzzleRequestId = 0;
 let currentSortCol = null;
 let currentSortDir = null; // 'asc' or 'desc'
 let scrambleCopyTimeout = null;
@@ -529,14 +530,17 @@ function initSaveRecoveryNotice() {
     notice.append(message, retry, recover);
     document.body.appendChild(notice);
     let busy = false;
-    const hasFailure = () => sessionManager.getSolveSaveState().failedCount > 0 || settings.hasSessionSettingsSaveFailure();
+    const hasFailure = (state = sessionManager.getSolveSaveState()) =>
+        state.failedCount > 0 || state.activeIdSaveFailed || settings.hasSessionSettingsSaveFailure();
     const render = () => {
         const state = sessionManager.getSolveSaveState();
-        notice.hidden = !hasFailure();
+        notice.hidden = !hasFailure(state);
         recover.hidden = !state.missingSession || state.unsavedCount === 0;
         message.textContent = state.missingSession
             ? `A session was deleted in another tab. ${state.recoverableCount} unsaved solve${state.recoverableCount === 1 ? '' : 's'} can be saved in a new session.`
-            : 'Some changes could not be saved. Keep this page open and retry saving.';
+            : state.activeIdSaveFailed
+                ? 'The session was saved, but its selection was not. Keep this page open and retry saving.'
+                : 'Some changes could not be saved. Keep this page open and retry saving.';
         retry.disabled = busy;
         recover.disabled = busy;
     };
@@ -561,41 +565,53 @@ function initSaveRecoveryNotice() {
         const rejected = results.find((result) => result.status === 'rejected');
         if (rejected) throw rejected.reason;
     }));
-    recover.addEventListener('click', () => run(() => sessionManager.recoverUnsavedSolves()));
+    recover.addEventListener('click', () => run(() =>
+        runSessionControl('recover solves', () => sessionManager.recoverUnsavedSolves())));
     sessionManager.on('saveStateChanged', render);
     settings.on('saveStateChanged', render);
     window.addEventListener('beforeunload', (event) => {
-        if (!hasFailure()) return;
+        if (!hasFailure() && !sessionManager.hasPendingSessionOperations()) return;
         event.preventDefault();
         event.returnValue = '';
     });
     render();
 }
 
-function initMissingSessionNotice() {
-    let notice = null;
-    const dismiss = () => {
-        notice?.remove();
-        notice = null;
-    };
+function dismissSessionNotice() {
+    document.getElementById('session-notice')?.remove();
+}
+
+function showSessionNotice(text) {
+    dismissSessionNotice();
+    const notice = document.createElement('div');
+    notice.id = 'session-notice';
+    notice.className = 'save-recovery-notice';
+    notice.dataset.noTimerStart = 'true';
+    notice.setAttribute('role', 'alert');
+    const message = document.createElement('span');
+    message.textContent = text;
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.textContent = 'Dismiss';
+    close.addEventListener('click', dismissSessionNotice);
+    notice.append(message, close);
+    document.body.appendChild(notice);
+}
+
+function reportSessionRefreshFailure(error) {
+    console.error('Session changed but the view failed to refresh:', error);
+    showSessionNotice('The session changed. Reload when saves finish to refresh the display.');
+}
+
+function initSessionNotices() {
+    sessionManager.on('sessionRefreshFailed', reportSessionRefreshFailure);
     sessionManager.on('sessionMissing', () => {
-        if (notice || sessionManager.getSolveSaveState().missingSession) return;
-        notice = document.createElement('div');
-        notice.className = 'save-recovery-notice';
-        notice.dataset.noTimerStart = 'true';
-        notice.setAttribute('role', 'alert');
-        const message = document.createElement('span');
-        message.textContent = 'This session was deleted in another tab. Choose another session or reload this page to refresh your session list.';
-        const close = document.createElement('button');
-        close.type = 'button';
-        close.textContent = 'Dismiss';
-        close.addEventListener('click', dismiss);
-        notice.append(message, close);
-        document.body.appendChild(notice);
+        if (sessionManager.getSolveSaveState().missingSession) return;
+        showSessionNotice('This session was deleted in another tab. Choose another session or reload this page to refresh your session list.');
     });
-    sessionManager.on('sessionChanged', dismiss);
+    sessionManager.on('sessionChanged', dismissSessionNotice);
     sessionManager.on('saveStateChanged', () => {
-        if (sessionManager.getSolveSaveState().missingSession) dismiss();
+        if (sessionManager.getSolveSaveState().missingSession) dismissSessionNotice();
     });
 }
 
@@ -657,7 +673,7 @@ function showServiceWorkerUpdateToast(registration = null, targetWorker = null) 
         reloadBtn.disabled = true;
         reloadBtn.textContent = 'Saving...';
         const waitForPendingSaves = () => Promise.all([
-            sessionManager.waitForPendingSolvePersistence({ throwOnError: true }),
+            sessionManager.waitForPendingSolvePersistence({ throwOnError: true, includeSessions: true }),
             settings.waitForPendingSessionSettingsPersistence({ throwOnError: true }),
         ]);
 
@@ -765,12 +781,14 @@ const hardwareInputUiState = {
 };
 
 const stackmatSessionState = {
+    blockedRun: false,
     streamConnected: false,
     sawSignal: false,
     lastPacket: null,
 };
 
 const bluetoothSessionState = {
+    blockedRun: false,
     lastStopSignature: '',
 };
 
@@ -3981,7 +3999,19 @@ function setManualTimeInputCaretToEnd(input = getEl('manual-time-hidden-input'))
     input.setSelectionRange(len, len);
 }
 
+function manualEntryBlocked() {
+    if (_swUpdateReloadPending) return true;
+    if (!sessionManager.isReplacingSession()) return false;
+    showHardwareTimerAlert('Wait for the session change to finish.', { isError: true });
+    return true;
+}
+
 function setManualTimeDigits(nextDigits) {
+    if (manualEntryBlocked()) {
+        updateManualTimeEntryUI();
+        return;
+    }
+    if (nextDigits) cancelSelectionForSolve();
     quickActionsState.manualDigits = sanitizeManualDigits(nextDigits);
     updateManualTimeEntryUI();
 }
@@ -4538,6 +4568,7 @@ function blurManualTimeInput() {
 }
 
 function openManualTimeEntry({ initialDigits = '', focusStrategy = 'deferred' } = {}) {
+    if (initialDigits && manualEntryBlocked()) return;
     if (timer.getState() !== 'idle' && timer.getState() !== 'stopped') return;
 
     const manualEntryEl = getEl('manual-time-entry');
@@ -4556,6 +4587,7 @@ function openManualTimeEntry({ initialDigits = '', focusStrategy = 'deferred' } 
 
     quickActionsState.manualEntryActive = true;
     quickActionsState.manualEntryHistoryManaged = shouldManageHistory;
+    if (initialDigits) cancelSelectionForSolve();
     quickActionsState.manualDigits = sanitizeManualDigits(initialDigits || quickActionsState.manualDigits);
     manualEntryEl.hidden = false;
     document.body.classList.add('manual-time-entry-active');
@@ -4671,6 +4703,7 @@ async function commitSolve(elapsed, penalty = null, { isManual = false, phaseSpl
 }
 
 async function submitManualTimeEntry({ closeEntry = false } = {}) {
+    if (manualEntryBlocked()) return;
     const digits = quickActionsState.manualDigits;
     const blockReason = battleManager.getStartBlockReason();
     if (Number(digits || 0) <= 0) return;
@@ -6381,7 +6414,13 @@ async function init() {
     initTrainerCasesModal();
     populateScrambleTypeMenus();
     void preloadScrambleEngines();
-    await sessionInitPromise;
+    try {
+        await sessionInitPromise;
+    } catch (error) {
+        console.error('Unable to open sessions:', error);
+        showSessionNotice('Could not open your sessions. Check browser storage and reload to try again.');
+        return;
+    }
     initThemeBackgroundImage();
     await syncScrambleTypeWithActiveSession();
     if (sessionManager.getSessions().some((session) => session?.scrambleType === '444')) {
@@ -6395,7 +6434,7 @@ async function init() {
     initModal();
     setModalRetryHandler(retrySolveFromDetail);
     initSaveRecoveryNotice();
-    initMissingSessionNotice();
+    initSessionNotices();
     _dailyStreakModalInitOptions = {
         requestHistoryState: pushHistoryState,
         dismissHistoryState: backToDismiss,
@@ -6411,9 +6450,11 @@ async function init() {
             document.getElementById('scramble-bar'),
         ],
     );
-    timer.setStartGuard(() => _swUpdateReloadPending
-        ? 'Reloading for an update.'
-        : battleManager.getStartBlockReason());
+    timer.setStartGuard(() => {
+        if (_swUpdateReloadPending) return 'Reloading for an update.';
+        if (sessionManager.isReplacingSession()) return 'Wait for the session change to finish.';
+        return battleManager.getStartBlockReason();
+    });
     initGraph(document.getElementById('graph-canvas'));
     syncScrambleTypeMenus();
     initBattleControls();
@@ -6490,9 +6531,8 @@ async function init() {
             dailyStreakStore.deleteSolve(solveIds);
             battleManager.handleLocalSolveDeleted(solveIds);
         }
+        // Active deletion already refreshed the table and stats via sessionChanged.
         refreshSessionList();
-        rebuildStatsCache();
-        refreshUI();
     });
     ensureAutoExportSolveSequenceFloor();
     syncMultiPhaseBodyClass();
@@ -7615,7 +7655,7 @@ function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, aria
         const nextValue = optionButton.dataset.value || '';
         closeCustomSelectMenus();
 
-        if (selectEl.value !== nextValue) {
+        if (selectEl.value !== nextValue || (selectId.endsWith('session-select') && sessionManager.hasPendingActivation())) {
             selectEl.value = nextValue;
             selectEl.dispatchEvent(new Event('change', { bubbles: true }));
         } else {
@@ -7781,12 +7821,23 @@ async function applyActiveSessionScrambleType(nextType, {
     shouldApply = null,
 } = {}) {
     if (!allowWhileLoading && document.getElementById('scramble-text')?.classList.contains('loading')) return false;
-    if (battleManager.isJoined()) return false;
+    if (battleManager.isJoined() || isBattleEnvironmentActive || sessionManager.isReplacingSession()) return false;
 
     const activeSessionId = sessionManager.getActiveSessionId();
     if (activeSessionId) {
-        await sessionManager.setSessionScrambleType(activeSessionId, nextType, { shouldApply });
-        if (shouldApply && !shouldApply()) return false;
+        const requestId = ++sessionPuzzleRequestId;
+        const current = () => activeSessionId === sessionManager.getActiveSessionId()
+            && requestId === sessionPuzzleRequestId && canOpenSettingsPanel()
+            && !battleManager.isJoined() && !isBattleEnvironmentActive && (!shouldApply || shouldApply());
+        try {
+            await sessionManager.setSessionScrambleType(activeSessionId, nextType, { shouldApply: current });
+        } catch (error) {
+            if (shouldApply) throw error; // The trainer reports partial saves itself.
+            console.warn('Could not save session puzzle:', error);
+            if (current()) showSessionNotice('Could not save the session puzzle. Check browser storage and try again.');
+            return false;
+        }
+        if (!current()) return false;
         if (sessionManager.getActiveSessionScrambleType() !== nextType) return false;
     }
 
@@ -7856,12 +7907,28 @@ async function loadNewScramble() {
     } catch (error) {
         if (requestId !== scrambleUiRequestId) return '';
         console.error('Failed to load scramble:', error);
-        clearStructuredScrambleLayout(el);
-        el.textContent = 'Scrambler unavailable';
-        el.classList.remove('loading');
+        showScrambleRetry(el, requestId);
     } finally {
         window.clearTimeout(loadingTimer);
     }
+}
+
+function showScrambleRetry(el, requestId) {
+    clearStructuredScrambleLayout(el);
+    el.classList.remove('loading');
+    el.textContent = 'Scrambler unavailable. Check your connection or apply any update. ';
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn btn-primary';
+    retry.textContent = 'Retry';
+    retry.addEventListener('click', (event) => {
+        event.stopPropagation();
+        if (requestId !== scrambleUiRequestId || !canOpenSettingsPanel()
+            || battleManager.isJoined() || isBattleEnvironmentActive) return;
+        retry.disabled = true;
+        void loadNewScramble();
+    });
+    el.append(retry);
 }
 
 function syncInitialScrambleUI() {
@@ -8034,9 +8101,7 @@ async function loadNextScramble({ preserveManualTimeFocus = false } = {}) {
     } catch (error) {
         if (requestId !== scrambleUiRequestId) return false;
         console.error('Failed to load next scramble:', error);
-        clearStructuredScrambleLayout(textEl);
-        textEl.textContent = 'Scrambler unavailable';
-        textEl.classList.remove('loading');
+        showScrambleRetry(textEl, requestId);
         return false;
     } finally {
         window.clearTimeout(loadingTimer);
@@ -9256,15 +9321,14 @@ async function switchActiveSessionByOffset(offset) {
     const sessions = sessionManager.getSessions();
     if (sessions.length <= 1) return false;
 
-    const activeSessionId = sessionManager.getActiveSessionId();
-    const currentIndex = sessions.findIndex((session) => session.id === activeSessionId);
+    const requestedId = sessionManager.getRequestedSessionId();
+    const currentIndex = sessions.findIndex((session) => session.id === requestedId);
     if (currentIndex === -1) return false;
 
     const nextIndex = (currentIndex + offset + sessions.length) % sessions.length;
     if (nextIndex === currentIndex) return false;
 
-    await sessionManager.setActiveSession(sessions[nextIndex].id);
-    return true;
+    return selectSession(sessions[nextIndex].id);
 }
 
 // ──── Keyboard Shortcuts ────
@@ -9456,8 +9520,7 @@ function initKeyboardShortcuts() {
                 }
 
                 focusManualTimeInput();
-                quickActionsState.manualDigits = sanitizeManualDigits(`${quickActionsState.manualDigits}${e.key}`);
-                updateManualTimeEntryUI();
+                appendManualTimeDigits(e.key);
                 return;
             }
         }
@@ -9611,6 +9674,7 @@ function initKeyboardShortcuts() {
 }
 
 function resetStackmatSession({ preserveStreamConnected = stackmatSessionState.streamConnected } = {}) {
+    stackmatSessionState.blockedRun = false;
     stackmatSessionState.streamConnected = preserveStreamConnected;
     stackmatSessionState.sawSignal = false;
     stackmatSessionState.lastPacket = null;
@@ -9783,6 +9847,19 @@ function handleStackmatPacket(packet) {
     stackmatSessionState.lastPacket = packet;
 
     if (getSelectedTimeEntryMode() !== TIME_ENTRY_MODE_STACKMAT) return;
+    // A physical timer can keep sending RUNNING packets across a replacement.
+    // Never accept the tail or stop of a run whose start was refused.
+    if (stackmatSessionState.blockedRun) {
+        if (!packet.running && packet.on) stackmatSessionState.blockedRun = false;
+        return;
+    }
+    if (sessionManager.isReplacingSession()) {
+        if (packet.running) {
+            stackmatSessionState.blockedRun = true;
+            showHardwareTimerAlert('Session changing. Reset the timer and start again.', { isError: true });
+        }
+        return;
+    }
 
     if (!packet.on) {
         setHardwareInputStatus(
@@ -9814,7 +9891,7 @@ function handleStackmatPacket(packet) {
     const wasRunning = Boolean(previousPacket?.running);
 
     if (wasRunning && !packet.running && packet.timeMs > 0) {
-        timer.stopExternalTimer(packet.timeMs);
+        if (timer.getState() === TimerState.RUNNING) timer.stopExternalTimer(packet.timeMs);
         return;
     }
 
@@ -9872,6 +9949,14 @@ function handleBluetoothTimerEvent(event) {
     if (getSelectedTimeEntryMode() !== TIME_ENTRY_MODE_BLUETOOTH) return;
 
     const eventState = event?.state;
+    if (eventState === BluetoothTimerState.RUNNING && sessionManager.isReplacingSession()) {
+        if (!bluetoothSessionState.blockedRun) {
+            showHardwareTimerAlert('Session changing. Reset the timer and start again.', { isError: true });
+        }
+        bluetoothSessionState.blockedRun = true;
+    }
+    if (eventState !== BluetoothTimerState.RUNNING) bluetoothSessionState.blockedRun = false;
+    if (bluetoothSessionState.blockedRun || sessionManager.isReplacingSession()) return;
     const solveTime = Math.max(0, Number(event?.solveTime) || 0);
 
     switch (eventState) {
@@ -10109,6 +10194,7 @@ function onInspectionAlert(seconds) {
 }
 
 function onTimerStateChange(state) {
+    if (state !== 'idle' && state !== 'stopped') cancelSelectionForSolve();
     syncInspectionSpeechUnlockPromptVisibility();
     syncInspectionCancelControl(state);
     syncServiceWorkerUpdateToastState();
@@ -13611,39 +13697,82 @@ function renderSolvesTable(solves, stats) {
 }
 
 // ──── Session Controls ────
+function cancelSelectionForSolve() {
+    if (!sessionManager.hasPendingActivation()) return;
+    sessionManager.cancelPendingActivation();
+    syncSessionActionButtons();
+}
+
 function syncSessionActionButtons() {
-    const searchLocked = Boolean(isSearchActive);
-    const deleteButton = document.getElementById('btn-delete-session');
-    if (deleteButton) deleteButton.disabled = searchLocked;
+    const replacing = sessionManager.isReplacingSession();
+    const changingList = sessionManager.isChangingSessionList();
+    getEl('btn-new-session').disabled = changingList;
+    getEl('btn-rename-session').disabled = replacing;
+    getEl('btn-delete-session').disabled = isSearchActive || changingList;
+    for (const select of getSessionSelects()) {
+        const button = getEl(`btn-${select.id}`);
+        select.disabled = replacing;
+        button.disabled = replacing;
+        button.setAttribute('aria-busy', String(sessionManager.hasPendingActivation()));
+    }
+}
+
+async function runSessionControl(action, operation) {
+    if (_swUpdateReloadPending || sessionManager.isReplacingSession()) return false;
+    if (!canOpenSettingsPanel() || quickActionsState.manualDigits || battleManager.hasPendingSolveUpload()) {
+        showSessionNotice('Finish the current solve or clear the entered time before changing sessions.');
+        return false;
+    }
+    dismissSessionNotice();
+    try {
+        const pending = operation();
+        syncSessionActionButtons();
+        return await pending;
+    } catch (error) {
+        console.warn(`Could not ${action}:`, error);
+        showSessionNotice(error?.code === 'SESSION_CHANGED'
+            ? 'Sessions changed in another tab. Reload when saves finish and review before deleting.'
+            : `Could not ${action}. Check browser storage and try again.`);
+        return false;
+    } finally {
+        syncSessionActionButtons();
+    }
+}
+
+function selectSession(id) {
+    return runSessionControl('switch sessions', () => sessionManager.setActiveSession(id));
 }
 
 function initSessionControls() {
     getSessionSelects().forEach((select) => {
-        select.onchange = async (e) => {
-            await sessionManager.setActiveSession(e.target.value);
+        select.onchange = () => {
+            const requested = select.value;
+            // Keep both labels on the solve destination until sessionChanged.
+            select.value = sessionManager.getActiveSessionId();
+            syncCustomSelectMenu(select.id);
+            return selectSession(requested);
         };
     });
 
-    document.getElementById('btn-new-session').onclick = async () => {
-        await sessionManager.createSession();
-        refreshSessionList();
+    getEl('btn-new-session').onclick = async () => {
+        const created = await runSessionControl('create the session', () => sessionManager.createSession());
+        if (created && created !== sessionManager.getActiveSession()) refreshSessionList();
     };
 
-    document.getElementById('btn-rename-session').onclick = async () => {
+    getEl('btn-rename-session').onclick = async () => {
         const session = sessionManager.getActiveSession();
         const name = await customPrompt('', session.name, 50, 'Session name', 'Enter session name...');
-        if (name && name.trim()) {
-            await sessionManager.renameSession(session.id, name.trim());
-            refreshSessionList();
-        }
+        if (!name?.trim() || session !== sessionManager.getActiveSession()) return;
+        const renamed = await runSessionControl('rename the session', () => sessionManager.renameSession(session.id, name.trim()));
+        if (renamed) refreshSessionList();
     };
 
-    document.getElementById('btn-delete-session').onclick = async () => {
+    getEl('btn-delete-session').onclick = async () => {
         if (isSearchActive) return;
-        if (await customConfirm('Delete this session and all its solves?')) {
-            await sessionManager.deleteSession(sessionManager.getActiveSessionId());
-            refreshSessionList();
-        }
+        const session = sessionManager.getActiveSession();
+        if (!await customConfirm('Delete this session and all its solves?')) return;
+        if (isSearchActive || session !== sessionManager.getActiveSession()) return;
+        await runSessionControl('delete the session', () => sessionManager.deleteSession(session.id));
     };
 
     syncSessionActionButtons();
@@ -13898,6 +14027,10 @@ function initBattleControls() {
     });
 
     timer.on('startBlocked', (reason) => {
+        if (sessionManager.isReplacingSession()) {
+            showHardwareTimerAlert(reason, { isError: true });
+            return;
+        }
         if (!battleManager.isJoined()) return;
         const state = battleManager.getState();
         renderBattleUi({
@@ -14269,10 +14402,11 @@ function refreshSessionList() {
 }
 
 function onSessionChanged() {
+    const requestId = ++sessionPuzzleRequestId;
     _pendingSolvesTableViewportReset = true;
-    refreshSessionList();
     rebuildStatsCache();
     refreshUI();
+    if (isBattleEnvironmentActive) battleRestoreScrambleType = sessionManager.getActiveSessionScrambleType();
     if (battleManager.isJoined()) {
         const scramble = battleManager.isWaitingForOthers()
             ? ''
@@ -14284,14 +14418,15 @@ function onSessionChanged() {
         }
         return;
     }
+    if (isBattleEnvironmentActive) return;
     void syncScrambleTypeWithActiveSession({ loadScramble: true }).then((didChange) => {
-        if (didChange) return;
+        if (didChange || requestId !== sessionPuzzleRequestId) return;
 
         const scramble = getCurrentScramble();
         if (scramble) {
             renderScramblePreviewDisplays(scramble);
         }
-    });
+    }).catch(reportSessionRefreshFailure);
 }
 
 // ──── Filter Controls ────
