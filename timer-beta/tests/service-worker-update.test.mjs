@@ -1,4 +1,4 @@
-import { registerServiceWorker } from '../src/app/updates.ts';
+import { browserUpdates } from '../src/app/updates.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -353,7 +353,7 @@ for (const source of ['solves', 'settings']) {
     });
 }
 
-function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old', waiting = false, buildId = 'fixture' } = {}) {
+function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old', waiting = false, buildId = 'aaaaaaaaaaaaaaaaaaaa' } = {}) {
     const shownCalls = [], messages = [], installingListeners = [], updateFoundListeners = [], controllerListeners = [];
     const timeouts = new Map();
     let timeoutId = 0;
@@ -362,6 +362,7 @@ function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old',
         scriptURL: 'https://ukratimer.com/timer-beta/sw.js',
         state: waiting ? 'installed' : 'installing',
         addEventListener: (_type, listener) => installingListeners.push(listener),
+        removeEventListener: (_type, listener) => installingListeners.splice(installingListeners.indexOf(listener), 1),
         postMessage(message, ports) {
             messages.push(message);
             if (message.type === 'GET_BUILD_ID' && buildId !== null) ports[0].postMessage({ buildId });
@@ -396,12 +397,13 @@ function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old',
         navigator: { serviceWorker },
     };
     return {
-        register: () => registerServiceWorker('fixture', (reg, worker) => shownCalls.push({ reg, worker }), browser),
+        register: () => browserUpdates('aaaaaaaaaaaaaaaaaaaa', false, (reg, worker) => shownCalls.push({ reg, worker }), async () => false, browser).start(),
         browser, registration, shownCalls, messages, installingListeners, updateFoundListeners,
         installed() {
             worker.state = 'installed';
+            registration.installing = null;
             registration.waiting = worker;
-            installingListeners.forEach((listener) => listener());
+            [...installingListeners].forEach((listener) => listener());
         },
         claim() {
             serviceWorker.controller = worker;
@@ -412,7 +414,7 @@ function createRegistrationHarness({ controllerPath = '/timer-beta/sw.js?v=old',
 }
 
 test('an offline legacy controller keeps watching its registration without fetching the new script URL', async () => {
-    const h = createRegistrationHarness({ waiting: true, buildId: 'future-build' });
+    const h = createRegistrationHarness({ waiting: true, buildId: 'bbbbbbbbbbbbbbbbbbbb' });
     const { navigator } = h.browser;
     navigator.onLine = false;
     let registrations = 0;
@@ -449,7 +451,7 @@ test('a page already running the waiting worker build activates it without a rel
 });
 
 test('new worker contents at the current script URL still prompt an older page exactly once', async () => {
-    const h = createRegistrationHarness({ buildId: 'future-build' });
+    const h = createRegistrationHarness({ buildId: 'bbbbbbbbbbbbbbbbbbbb' });
     await h.register();
     assert.equal(h.installingListeners.length, 1);
     h.updateFoundListeners.forEach((listener) => listener());
