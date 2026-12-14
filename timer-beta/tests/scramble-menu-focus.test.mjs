@@ -57,6 +57,8 @@ function createMenu(previousType) {
     let selectedType = previousType, reloads = 0;
     const syncSelection = () => options.forEach((option) => option.classList.toggle('active', option.dataset.scrambleType === selectedType));
     const context = vm.createContext({
+        interactions: { capture: () => () => true },
+        canUseAppControls: () => true,
         Element, HTMLElement: Element, HTMLButtonElement: Element,
         window: { innerWidth: 1000, innerHeight: 800, addEventListener() {} },
         document: {

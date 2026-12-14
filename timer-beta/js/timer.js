@@ -1086,8 +1086,9 @@ class Timer extends EventEmitter {
     }
 
     _setState(state) {
+        const previous = this.state;
         this.state = state;
-        this.emit('stateChange', state);
+        this.emit('stateChange', state, previous);
     }
 
     _setColor(state) {

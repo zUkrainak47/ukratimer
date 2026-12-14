@@ -62,16 +62,29 @@
     await Promise.allSettled(motion.map((animation) => animation.finished));
   }
 
-  async function confirmClose() {
+  async function confirmClose(eligible = () => true) {
     if (!dirty(draft, saved)) return true;
     if (confirming) return false;
     confirming = true;
+    const request = navigation;
     const focus = document.activeElement;
     try {
-      if (await ports.confirmDiscard()) return true;
-      if (disposed) return false;
+      const discard = await ports.confirmDiscard();
+      if (disposed || request !== navigation || !overlay.isConnected) return false;
+      if (discard && eligible()) return true;
+      // An interrupted solve click expires, but this trainer still owns Back and focus.
       if (!ports.history.adopt()) ports.history.push();
-      if (focus instanceof HTMLElement && focus.isConnected) focus.focus({ preventScroll: true });
+      if (
+        document.activeElement === document.body &&
+        focus instanceof HTMLElement &&
+        overlay.contains(focus) &&
+        !focus.closest('[inert]') &&
+        !document.querySelector(
+          '.modal-overlay.active:not(#trainer-cases-overlay), .settings-overlay.active',
+        )
+      ) {
+        focus.focus({ preventScroll: true });
+      }
       return false;
     } finally {
       confirming = false;
@@ -109,13 +122,15 @@
   }
   async function openSolve(row: Solve) {
     const request = ++navigation;
+    const eligible = ports.captureInteraction();
+    const current = () => !disposed && request === navigation && eligible();
     try {
       const session = await ports.sessions.session(row.sessionId);
-      if (!session || request !== navigation || !detail) return;
+      if (!session || !current() || !detail) return;
       const index = session.solves.findIndex(
         (item) => item && typeof item === 'object' && 'id' in item && item.id === row.id,
       );
-      if (index < 0 || !(await confirmClose()) || request !== navigation) return;
+      if (index < 0 || !(await confirmClose(eligible)) || !current()) return;
       props.navigate(row, index, session.solves[index], detail.entry.name);
     } catch (error) {
       if (!disposed) console.error('Could not open trainer solve', error);

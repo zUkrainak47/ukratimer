@@ -25,6 +25,15 @@ Open `/timer-beta/` on the printed origin. Stop the dev server before verificati
 - Preserve `UkraTimerDB`, `cubetimer_` keys, shared background assets, stable IDs and backup formats. Coordinate writes with the existing queues and recovery paths. Never reload during a solve or while saves are unresolved.
 - Leave vendored algorithms and attribution intact. Do not edit generated case rows or add asset version strings. Do not commit generated output.
 
+## Legacy application retirement
+
+Every completed feature migration must retire identifiable responsibilities from `js/app.js` and any other legacy implementation it replaces.
+
+- Move behavior, state and lifecycle with the presentation where appropriate. Put new feature behavior in the typed module that owns it. Keep legacy integration small and explicit.
+- Limit parallel implementations to the migration boundary. Once the replacement is verified, remove superseded state, event listeners, renderers and coordination logic.
+- Report what moved, who owns it now, which legacy code was removed and which temporary integration remains. Name the phase that will retire it.
+- Track the change in `js/app.js` size as a diagnostic. Avoid line-count targets, mechanical splits and abstractions created solely to shrink the file. Correctness fixes and stabilization may temporarily increase its size. Document significant new responsibilities and their intended migration phase.
+
 ## Feature checklist and definition of done
 
 1. Identify affected inputs, sessions, persisted fields, exports, offline assets, shortcuts and other consumers.

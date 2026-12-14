@@ -1,5 +1,5 @@
 import type { Page } from '@playwright/test';
-import { test, expect, ready, start, stop } from './flows.ts';
+import { test, expect, configure, ready, start, stop } from './flows.ts';
 
 async function create(page: Page, number: number) {
   await page.locator('#btn-new-session').click();
@@ -257,37 +257,145 @@ test.describe('touch', () => {
   });
 });
 
+async function hardwareInput(page: Page, mode: string) {
+  await page.evaluate(
+    (timeEntryMode) => localStorage.setItem('cubetimer_settings', JSON.stringify({ timeEntryMode })),
+    mode,
+  );
+  const module = page.waitForResponse((response) => response.url().includes('/hardware-' + mode + '-'));
+  await page.reload();
+  await ready(page);
+  const url = (await module).url();
+  // Use the built input's public emitter without opening a microphone or pairing hardware.
+  return (running: boolean) =>
+    page.evaluate(
+      async ({ url, mode, running }) => {
+        const input = await import(url);
+        if (mode === 'stackmat') {
+          input.stackmatInput.emit('packet', { on: true, running, timeMs: running ? 100 : 1234 });
+        } else {
+          input.bluetoothTimerInput.emit('event', {
+            state: running ? 3 : 4,
+            solveTime: running ? 100 : 1234,
+          });
+        }
+      },
+      { url, mode, running },
+    );
+}
+
+async function recordPllSolve(page: Page) {
+  await page.locator('#btn-scramble-type-desktop').click();
+  await page.locator('[data-scramble-type="pll"]:visible').first().click();
+  await expect(page.locator('#btn-trainer-stats')).toContainText('PLL');
+  await ready(page);
+  const firstScramble = await page.locator('#scramble-text').innerText();
+  await start(page);
+  await stop(page);
+  return firstScramble;
+}
+
+async function interruptTrainerConfirmation(page: Page, mode: string) {
+  await recordPllSolve(page);
+  const packet = await hardwareInput(page, mode);
+  await configure(page, 'pll');
+  await page.locator('.trainer-case-option').first().click();
+  await expect(page.locator('#trainer-cases-count')).toHaveText('20 of 21 selected');
+  await page.locator('#trainer-cases-tab-stats').click();
+  const solved = page.locator('.trainer-stat-card.has-solves');
+  const caseId = await solved.getAttribute('data-case-id');
+  const card = page.locator('.trainer-stat-card[data-case-id="' + caseId + '"]');
+  await card.click();
+  const time = page.locator('.trainer-stat-time');
+  const discard = page.locator('#confirm-btn-ok');
+  async function interrupt() {
+    await time.click();
+    await expect(discard).toBeVisible();
+    await packet(true);
+    await expect(page.locator('#timer-display')).toHaveAttribute('data-timer-state', 'running');
+    await packet(false);
+    await expect(page.locator('#timer-display')).toHaveAttribute('data-timer-state', 'stopped');
+  }
+  await interrupt();
+  return { time, discard, card, interrupt };
+}
+
+test('Stackmat invalidates trainer navigation during discard confirmation', async ({ app: page }) => {
+  const { time, discard } = await interruptTrainerConfirmation(page, 'stackmat');
+  await discard.click();
+  await expect(page.locator('#modal-overlay')).toBeHidden();
+  await expect(time).toBeVisible();
+  await expect(time).toBeFocused();
+  await expect(page.locator('#trainer-cases-count')).toHaveText('20 of 21 selected');
+  // A fresh click must still ask about the draft, and either answer must work.
+  await time.click();
+  await page.locator('#confirm-btn-cancel').click();
+  await expect(time).toBeFocused();
+  await time.click();
+  await discard.click();
+  await expect(page.locator('#modal-overlay')).toBeVisible();
+});
+
+test('Escape restores the same trainer solve across repeated interruptions', async ({ app: page }) => {
+  const { time, discard, interrupt } = await interruptTrainerConfirmation(page, 'stackmat');
+  await page.keyboard.press('Escape');
+  await expect(time).toBeFocused();
+  await ready(page);
+  await interrupt();
+  await page.keyboard.press('Escape');
+  await expect(discard).toBeHidden();
+  await expect(time).toBeFocused();
+  await expect(page.locator('#modal-overlay')).toBeHidden();
+  await expect(page.locator('#trainer-cases-count')).toHaveText('20 of 21 selected');
+  await expect(page.locator('#btn-session-select')).toContainText('Session 1 (3)');
+});
+
 for (const mode of ['stackmat', 'bluetooth']) {
+  for (const action of ['Back', 'Keep editing']) {
+    test(
+      mode + ' restores the trainer after interrupted confirmation via ' + action,
+      async ({ app: page }) => {
+        // Give a lost interception marker a real destination outside the application.
+        const appUrl = page.url();
+        await page.route('**/before-trainer', (route) =>
+          route.fulfill({ contentType: 'text/html', body: '<title>Previous page</title>' }),
+        );
+        await page.goto('/before-trainer');
+        await expect(page).toHaveTitle('Previous page');
+        await page.goto(appUrl);
+        await ready(page);
+        const { time, discard, card } = await interruptTrainerConfirmation(page, mode);
+        const title = page.locator('#trainer-stats-detail-title');
+        const originalCase = await title.innerText();
+        const draft = page.locator('#trainer-cases-count');
+        const historySnapshot = () =>
+          page.evaluate(() => ({ length: history.length, marker: history.state?.isBackIntercepted }));
+        const before = await historySnapshot();
+        expect(before.marker).toBe(true);
+        if (action === 'Back') await page.goBack();
+        else await page.getByRole('button', { name: 'Keep editing' }).click();
+        await expect(discard).toBeHidden();
+        await expect(page.locator('#modal-overlay')).toBeHidden();
+        await expect(title).toBeVisible();
+        await expect(title).toHaveText(originalCase);
+        await expect(draft).toHaveText('20 of 21 selected');
+        expect(await historySnapshot()).toEqual(before);
+        await expect(time).toBeFocused();
+        await page.goBack();
+        expect(page.url()).toBe(appUrl);
+        await expect(title).toHaveCount(0);
+        await expect(card).toBeFocused();
+        await expect(draft).toHaveText('20 of 21 selected');
+        expect(await historySnapshot()).toEqual(before);
+      },
+    );
+  }
+
   test(
     mode + ' rejects a run spanning replacement and accepts the next solve',
     async ({ app: page }) => {
       await create(page, 2);
-      await page.evaluate(
-        (timeEntryMode) => localStorage.setItem('cubetimer_settings', JSON.stringify({ timeEntryMode })),
-        mode,
-      );
-      const module = page.waitForResponse((response) =>
-        response.url().includes('/hardware-' + mode + '-'),
-      );
-      await page.reload();
-      await ready(page);
-      const url = (await module).url();
-      // Use the built input's public emitter without opening a microphone or pairing hardware.
-      const packet = (running: boolean) =>
-        page.evaluate(
-          async ({ url, mode, running }) => {
-            const input = await import(url);
-            if (mode === 'stackmat') {
-              input.stackmatInput.emit('packet', { on: true, running, timeMs: running ? 100 : 1234 });
-            } else {
-              input.bluetoothTimerInput.emit('event', {
-                state: running ? 3 : 4,
-                solveTime: running ? 100 : 1234,
-              });
-            }
-          },
-          { url, mode, running },
-        );
+      const packet = await hardwareInput(page, mode);
       await interceptHydration(page);
       await removeActive(page);
       await paused(page);
@@ -298,12 +406,114 @@ for (const mode of ['stackmat', 'bluetooth']) {
       await packet(true);
       await packet(false);
       await expect(page.locator('#btn-session-select')).toContainText('Session 1 (0)');
+      await page.locator('#btn-rename-session').click();
+      await page.locator('#prompt-input').fill('Suspended');
       await packet(true);
       await expect(page.locator('#timer-display')).toHaveAttribute('data-timer-state', 'running');
+      await page.keyboard.press('Enter');
+      await expect(page.locator('#prompt-input')).not.toBeFocused();
       await packet(false);
+      await page.locator('#prompt-btn-cancel').click();
       await expect(page.locator('#btn-session-select')).toContainText('Session 1 (1)');
     },
   );
+  for (const timing of ['during', 'after']) {
+    test(
+      mode + ' invalidates trainer navigation released ' + timing + ' a hardware solve',
+      async ({ app: page }) => {
+        const firstScramble = await recordPllSolve(page);
+        const trigger = page.locator('#btn-trainer-stats');
+        await create(page, 2);
+        const packet = await hardwareInput(page, mode);
+        const hardwareScramble = await page.locator('#scramble-text').innerText();
+        const timer = page.locator('#timer-display');
+        const trainer = page.locator('#trainer-cases-overlay');
+        const modal = page.locator('#modal-overlay');
+        const scope = page.locator('#trainer-stats-scope-all');
+        const title = page.locator('#trainer-stats-detail-title');
+        await trigger.click();
+        await expect(page.locator('#trainer-stats-status')).toHaveText('0 included solves.');
+        await scope.click();
+        const card = page.locator('.trainer-stat-card.has-solves');
+        const caseId = await card.getAttribute('data-case-id');
+        await card.click();
+        const caseTitle = await title.innerText();
+        const time = page.locator('.trainer-stat-time');
+        const solveId = await time.getAttribute('data-solve-id');
+        const historySnapshot = () =>
+          page.evaluate(() => ({
+            length: history.length,
+            marker: history.state,
+            pops: document.body.dataset.pops,
+          }));
+        await page.evaluate(() =>
+          window.addEventListener('popstate', () => {
+            document.body.dataset.pops = 'yes';
+          }),
+        );
+        const before = await historySnapshot();
+        expect(before.marker).toMatchObject({ isBackIntercepted: true });
+        await interceptHydration(page);
+        await time.click();
+        await paused(page);
+        await packet(true);
+        await expect(timer).toHaveAttribute('data-timer-state', 'running');
+        await expect(trainer).toHaveJSProperty('inert', true);
+        expect(await historySnapshot()).toEqual(before);
+        if (timing === 'during') {
+          await release(page);
+          await expect(title).toHaveText(caseTitle);
+          await expect(trainer).toHaveJSProperty('inert', true);
+          await expect(modal).toBeHidden();
+          await expect(timer).toHaveAttribute('data-timer-state', 'running');
+        }
+        await packet(false);
+        await expect(timer).toHaveAttribute('data-timer-state', 'stopped');
+        await expect(page.locator('#btn-session-select')).toContainText('Session 2 (1)');
+        if (timing === 'after') {
+          // Recording invalidates the first snapshot. Deliver the manager's
+          // replacement read too, so both continuations have really settled.
+          await interceptHydration(page);
+          await release(page);
+          await paused(page);
+          await release(page);
+        }
+        expect(await historySnapshot()).toEqual(before);
+        await expect(title).toHaveText(caseTitle);
+        await expect(modal).toBeHidden();
+        await expect(trainer).toHaveJSProperty('inert', false);
+        await expect(scope).toHaveAttribute('aria-pressed', 'true');
+        if (timing === 'after') {
+          await page.locator('.trainer-stat-time[data-solve-id="' + solveId + '"]').click();
+          await expect(modal).toBeVisible();
+          expect(await page.locator('#modal-textarea').inputValue()).toContain(firstScramble);
+          await page.goBack();
+          await expect(page.locator('#trainer-stats-detail-close')).toBeFocused();
+          await expect(title).toHaveText(caseTitle);
+        }
+        await page.keyboard.press('Escape');
+        const originalCard = page.locator('.trainer-stat-card[data-case-id="' + caseId + '"]');
+        await expect(originalCard).toBeFocused();
+        await expect(originalCard).toBeInViewport({ ratio: 0.95 });
+        await expect(scope).toHaveAttribute('aria-pressed', 'true');
+        await page.keyboard.press('Escape');
+        await expect(trainer).toHaveCount(0);
+        await expect(trigger).toBeFocused();
+        await expect.poll(() => page.evaluate(() => history.state?.isBackIntercepted)).toBeFalsy();
+        await page.locator('#solves-tbody .solve-time-cell').first().click();
+        await expect(modal).toBeVisible();
+        expect(await page.locator('#modal-textarea').inputValue()).toContain(hardwareScramble);
+        await modal.locator('.modal-close:visible').first().click();
+        await expect(modal).toBeHidden();
+        await expect.poll(() => page.evaluate(() => history.state?.isBackIntercepted)).toBeFalsy();
+        await expect(trainer).toHaveCount(0);
+        await page.reload();
+        await ready(page);
+        await expect(page.locator('#btn-session-select')).toContainText('Session 2 (1)');
+        await expect(page.locator('#solves-tbody .solve-time-cell')).toHaveText('1.23');
+      },
+    );
+  }
 }
 
 test('choosing the displayed option cancels a delayed switch in both menus', async ({ app: page }) => {

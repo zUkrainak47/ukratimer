@@ -1,3 +1,4 @@
+import { createInteractionPolicy } from '../src/app/interactions.ts';
 import { browserUpdates } from '../src/app/updates.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -10,10 +11,7 @@ const updateToastSource = appSource.slice(
     appSource.indexOf('let _swUpdateToastWorker = null;'),
     appSource.indexOf('const APP_BUILD_ID ='),
 );
-const timerIdleSource = appSource.slice(
-    appSource.indexOf('function canOpenSettingsPanel()'),
-    appSource.indexOf('function toggleDeltaDisplayShortcut()'),
-);
+
 function deferred() {
     let resolve;
     const promise = new Promise((done) => { resolve = done; });
@@ -158,7 +156,9 @@ function createUpdateToast({
             }),
         },
     });
-    vm.runInContext(timerIdleSource + updateToastSource, context);
+    context.interactions = createInteractionPolicy(context.timer.getState);
+    context.canUseAppControls = context.interactions.allowed;
+    vm.runInContext(updateToastSource, context);
     context.showServiceWorkerUpdateToast(registration);
     const [, button] = toasts[0].children;
 

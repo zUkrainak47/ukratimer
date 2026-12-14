@@ -66,15 +66,27 @@ Run `node --test tests/service-worker-update.test.mjs` and `npx vitest run src/a
 
 ## Phase 2A.2a typed session integration
 
-Implemented locally on `codex/session-integration` from `f722b84`. Independent assessment, manual acceptance, merge and deployment are pending. The [typed session boundary](ARCHITECTURE.md#typed-session-integration-phase-2a2a) drives both legacy menus, actions, Alt navigation and recovery. Search and save recovery subscribe separately. Literal name rendering fixes the reproduced loss of markup-like text and decoding of entities. Shared prompt exits, focus and Back behavior are unchanged.
+Implemented on `codex/session-integration` from `f722b84` and independently assessed through `f6b216b`. Merge and deployment are pending. The [typed session boundary](ARCHITECTURE.md#typed-session-integration-phase-2a2a) drives both legacy menus, actions, Alt navigation and recovery. Search and save recovery subscribe separately. Literal name rendering fixes the reproduced loss of markup-like text and decoding of entities. Shared prompt exits, focus and Back behavior are unchanged.
 
 Run `node --test tests/session-operations.test.mjs` for real manager notifications, delayed ownership, partial success, lazy reads and recovery. Use `npx vitest run src/features/sessions` for controlled guards, dialogs, feedback, subscriber isolation and disposal. Run `npm run build` then `npx playwright test e2e/session.spec.ts --project=built` for the two menus, option reuse, literal names across reload, bulk operations, delayed and failed writes, synthetic hardware and recovery across two tabs. The update suite covers reload blocking until Retry save succeeds. Use disposable profiles. Run `node --test tests/*.test.mjs` at the repository root and `npm run verify` here for the full gate.
 
 The local Node 24.15.0 gate passed with 29 regular Node tests, 190 beta Node tests, 59 Vitest cases, 64 Playwright runs and zero strict check errors or warnings. Built Chromium comparisons at 1440×900, 390×844, 568×320 and 844×390 matched baseline dropdown geometry and timer exclusion. Keeping options across pending selections initially left focus inside a closed menu. Blurring the chosen option restored the baseline behavior. The browser test checks for hidden focus and retained options together. Desktop and portrait also received an OLED smoke check.
 
+## Phase 2A.2a.1 active-solve safety
+
+Local stabilization on `codex/session-integration` from `f6b216b`. [The interaction contract](ARCHITECTURE.md#active-solve-interaction-safety-phase-2a2a1) covers the reproduced wrong-scramble saves, delayed foreground generation, dialog dismissal stops and hidden or unfaded menu hit targets. Keep the existing session manager and typed feature. Phase 2A.2b should use the shell's eligibility predicate, preserve menu hit areas and inert behavior, and leave timer and history ownership in the shell.
+
+Independent assessment found lost automatic advancement and a disabled Retry after cancelled preparation. The correction tracks interrupted draws independently of the loading label and passed independent reassessment. Controlled worker tests cover hold, ready and inspection cancellation, a second completed solve, stale replies, explicit Next and recovery failure followed by a successful Retry.
+
+Delayed trainer solve navigation also survived a hardware start. The typed trainer now checks captured interaction ownership alongside its navigation revision across hydration and discard confirmation. The shared modal reports acceptance before the shell registers the return callback and the trainer leaves. Built Chromium tests delay real IndexedDB delivery during and beyond synthetic Stackmat and Bluetooth solves, then check persistence, Back, focus, fresh navigation and unrelated modal closure. Targeted trainer reassessment and manual acceptance remain pending.
+
+The shell grew from 18,242 to 18,393 lines during stabilization (+151, including +2 for this correction). It temporarily coordinates timer input restrictions, dialog suspension, scramble recovery and the trainer's modal handoff. Phase 2B will move this integration into typed application composition. This checkpoint retires no feature implementation.
+
+Run `npx vitest run src/app/interactions.test.ts`, then `npm run build` and `npx playwright test e2e/interactions.spec.ts e2e/session.spec.ts --project=built`. Chromium checks IndexedDB metadata, delayed worker delivery, focus, Back, modal and search restrictions, inspection, typing, splits, synthetic hardware and menu hit testing at 1440×900, 390×844, 568×320 and 844×390. Use disposable storage. Run `node --test tests/*.test.mjs` at the repository root and `npm run verify` here for the full gate. Real hardware and live battle testing remain release work.
+
 ## Remaining boundaries and risks
 
-- `js/app.js` still has roughly 18,200 lines. It owns keyboard routing, much of history and focus, menus, panel layout, theme application, settings, timer UI, hardware orchestration, legacy session DOM and shell effects, graphs and battles. Shared confirm and solve details remain in `js/modal.js`.
+- `js/app.js` owns keyboard routing, much of history and focus, menus, panel layout, theme application, settings, timer UI, hardware orchestration, legacy session DOM and shell effects, graphs and battles. Shared confirm and solve details remain in `js/modal.js`.
 - Legacy JS is not generally type checked. The settings scope model covers the scope map. Solve and session read models cover the trainer's needs. Full settings, solve, session, worker and backup schemas remain incremental work. The legacy Node suite still uses VM extraction outside migrated areas.
 - `js/scramble.js` owns the queue and worker integration. Classic worker configs must match the registry. Regenerating case data or changing vendored algorithms needs the exhaustive state tests. No timer ticks pass through Svelte.
 - Raw csTimer rows load at startup for synchronous case validation. Large grids keep controls accessible while deferring SVGs. Stats cancellation prevents stale publication, but an IndexedDB cursor already running can finish. Selection storage and session metadata use separate stores and can succeed independently.
@@ -83,10 +95,16 @@ The local Node 24.15.0 gate passed with 29 regular Node tests, 190 beta Node tes
 
 ## Phase 2 objectives
 
-1. For Phase 2A.2b, replace only the legacy session presentation and its bindings with Svelte. Subscribe to the existing document feature, render committed selection and availability, and dispatch its commands. Preserve search and recovery consumers, timer exclusion and keyboard routing. Cover focus, Back, touch, menu placement and shortcut parity before retiring legacy controls. Keep the shared menu infrastructure for its other users.
-2. Introduce a typed application composition point. Extract shared modal history, focus restoration and shortcut ownership with tests for stacked dialogs, typing mode, active inspection and mobile Back. Move the trainer's ports out of the legacy shell as these become available.
+### Application shell retirement priority
+
+Each migration must reduce the responsibilities of `js/app.js`. Typed features own their behavior, state and lifecycle. The application composition layer connects them through explicit dependencies.
+
+1. Complete session presentation in Phase 2A.2b. Subscribe to the existing document feature in Svelte, render committed selection and availability, and dispatch its commands. Preserve search and recovery consumers, timer exclusion and keyboard routing. Verify focus, Back, touch, menu placement and shortcut parity, then remove the superseded legacy session renderer and bindings. Keep the shared menu infrastructure for its other users.
+2. Prioritize Phase 2B before broader feature migrations. After Phase 2A.2b, plan independently verifiable slices for typed application composition, interaction coordination, modal and history ownership, focus restoration and keyboard routing. Move trainer port wiring out of the shell as these become available. Test stacked dialogs, typing mode, active inspection and mobile Back. Keep the timer engine authoritative and isolate high-frequency timing paths.
 3. Move settings, timer presentation, session management and statistics panels to feature-owned Svelte views in small complete slices. Subscribe only to the changes each view needs. Keep the high-frequency display and timing engine isolated. Preserve selected-session and filtered-stat semantics, graph virtualization and deferred panels.
 4. Remove each superseded renderer and its event handlers immediately. Replace the associated source-extraction tests with API and browser tests. Retire `js/app.js` when the last integration is moved.
+
+At each completed migration checkpoint, record responsibilities transferred and their new owners, legacy state, functions and listeners removed, remaining temporary integration and its retirement phase, and the change in `js/app.js` size. Historical line counts were 19,108 before migration, 18,110 at Phase 1 and 18,242 at Phase 2A.2a. Use the trend as a diagnostic. Ownership transfer, maintainability and correctness take priority.
 
 ## Phase 3 objectives
 

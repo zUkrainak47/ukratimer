@@ -40,7 +40,8 @@ function harness() {
     const context = vm.createContext({
         battleManager: { isJoined: () => state.battle },
         isBattleEnvironmentActive: false,
-        canOpenSettingsPanel: () => state.idle,
+        canUseAppControls: () => state.idle,
+        interactions: { capture: () => () => state.idle },
         sessionManager: manager,
         retrySolveScramble: scramble.retrySolveScramble,
         getCurrentScramble: scramble.getCurrentScramble,

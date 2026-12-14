@@ -1,8 +1,9 @@
+import { allowsAppInteraction, createInteractionPolicy } from '../src/app/interactions.ts';
 import { browserUpdates } from '../src/app/updates.ts';
 import { createTrainerDialog } from '../src/features/trainers/dialog.ts';
 import { TYPE_PUZZLES, SUBSET_MENU_ORDER } from '../src/domain/scrambles.ts';
 import { timer, State as TimerState } from './timer.js';
-import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, retrySolveScramble, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getTrainerCaseSelection, setTrainerCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js';
+import { cancelPendingScramble, SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, retrySolveScramble, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getTrainerCaseSelection, setTrainerCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js';
 import { trainers as CASE_TRAINER_CONFIGS, SCRAMBLE_TYPE_TRAINERS } from '../src/domain/trainers.ts';
 import { createSessions } from '../src/features/sessions/sessions.ts';
 import { sessionManager } from './session.js';
@@ -19,6 +20,8 @@ import { isHardwareTimeEntryMode, isTypingTimeEntryMode, normalizeTimeEntryMode,
 import { battleManager } from './battle.js';
 import { CHANGELOG_ENTRIES, LATEST_CHANGELOG_ENTRY_ID } from './changelog.js';
 
+const interactions = createInteractionPolicy(() => timer.getState());
+const canUseAppControls = interactions.allowed;
 const IMPORT_MODE_REWRITE = 'rewrite';
 const IMPORT_MODE_MERGE = 'merge';
 const BluetoothTimerState = Object.freeze({
@@ -235,9 +238,10 @@ function refreshDailyStreakModal() {
 }
 
 function showDailyStreakModal(options = undefined) {
+    const current = interactions.capture();
     void ensureDailyStreakModalModule()
         .then((mod) => {
-            if (!canOpenSettingsPanel()) return;
+            if (!current()) return;
             mod.showDailyStreakModal(options);
         })
         .catch((error) => {
@@ -247,6 +251,7 @@ function showDailyStreakModal(options = undefined) {
 
 let currentScramble = '';
 let scrambleUiRequestId = 0;
+let pendingScrambleRequest = null;
 let sessionPuzzleRequestId = 0;
 let currentSortCol = null;
 let currentSortDir = null; // 'asc' or 'desc'
@@ -615,7 +620,7 @@ function initSessions() {
         manager: sessionManager,
         guard: () => {
             if (_swUpdateReloadPending) return 'reload';
-            if (!canOpenSettingsPanel() || quickActionsState.manualDigits || battleManager.hasPendingSolveUpload()) return 'solve';
+            if (!canUseAppControls() || quickActionsState.manualDigits || battleManager.hasPendingSolveUpload()) return 'solve';
             return null;
         },
         searchActive: () => isSearchActive,
@@ -636,7 +641,7 @@ let _swUpdateReloadPending = false;
 function syncServiceWorkerUpdateToastState() {
     const toast = document.getElementById('sw-update-toast');
     if (!toast) return;
-    const timerActive = !canOpenSettingsPanel();
+    const timerActive = !canUseAppControls();
     toast.classList.toggle('timer-active', timerActive);
     const reloadBtn = toast.querySelector('.sw-update-toast-reload');
     if (reloadBtn) reloadBtn.disabled = _swUpdateReloadPending || timerActive;
@@ -659,7 +664,7 @@ function syncServiceWorkerUpdateToastPlacement() {
 }
 
 async function reloadForUpdate(registration, targetWorker) {
-    if (_swUpdateReloadPending || !canOpenSettingsPanel()) return false;
+    if (_swUpdateReloadPending || !canUseAppControls()) return false;
     const toast = document.getElementById('sw-update-toast');
     const reloadBtn = toast?.querySelector('.sw-update-toast-reload');
     const label = toast?.querySelector('.sw-update-toast-label');
@@ -673,7 +678,7 @@ async function reloadForUpdate(registration, targetWorker) {
 
     try {
         await waitForPendingSaves();
-        if (!canOpenSettingsPanel()) throw new Error('The timer is active. Try reloading after the solve.');
+        if (!canUseAppControls()) throw new Error('The timer is active. Try reloading after the solve.');
         if (reloadBtn) reloadBtn.textContent = 'Reloading...';
 
         const waitingWorker = registration?.waiting;
@@ -704,13 +709,13 @@ async function reloadForUpdate(registration, targetWorker) {
 
         // Changes can also be queued while the new worker is activating.
         await waitForPendingSaves();
-        if (!canOpenSettingsPanel()) throw new Error('The timer is active. Try reloading after the solve.');
+        if (!canUseAppControls()) throw new Error('The timer is active. Try reloading after the solve.');
         window.location.reload();
         return true;
     } catch (error) {
         _swUpdateReloadPending = false;
         console.warn('Unable to finish saving before update reload:', error);
-        if (label) label.textContent = canOpenSettingsPanel()
+        if (label) label.textContent = canUseAppControls()
             ? 'Reload failed. Check unsaved changes and retry.'
             : 'Finish or cancel the current solve before reloading.';
         if (reloadBtn) reloadBtn.textContent = 'Reload';
@@ -2412,7 +2417,7 @@ function buildScrambleGeneratorDownloadFilename(type, count) {
 
 function openScrambleGeneratorOverlay({ isSwitching = false } = {}) {
     if (!scrambleGeneratorOverlayEl) return false;
-    if (!scrambleGeneratorOverlayEl.classList.contains('active') && !canOpenSettingsPanel()) return false;
+    if (!scrambleGeneratorOverlayEl.classList.contains('active') && !canUseAppControls()) return false;
 
     if (!isSwitching) pushHistoryState();
     scrambleGeneratorOverlayEl.classList.add('active');
@@ -2579,7 +2584,7 @@ function isChangelogOpen() {
 
 function openChangelogOverlay({ isSwitching = false } = {}) {
     if (!changelogOverlayEl) return false;
-    if (!changelogOverlayEl.classList.contains('active') && !canOpenSettingsPanel()) return false;
+    if (!changelogOverlayEl.classList.contains('active') && !canUseAppControls()) return false;
 
     if (!isSwitching) pushHistoryState();
     renderChangelogEntries();
@@ -2694,6 +2699,7 @@ function restoreGraphOverlayContent() {
 }
 
 function openGraphOverlay({ persistWithoutBattleAction = false } = {}) {
+    if (!canUseAppControls()) return;
     const graphPanel = getEl('graph-panel');
     const graphBody = getEl('graph-body');
     const graphCanvasContainer = getEl('graph-canvas-container');
@@ -3400,6 +3406,7 @@ function renderBattleUi(state = battleManager.getState()) {
 }
 
 function beginBattleMode(initialType = getSelectedScrambleType()) {
+    discardPendingScramble();
     if (!isBattleEnvironmentActive) {
         battleRestoreScrambleType = getSelectedScrambleType();
     }
@@ -4630,7 +4637,7 @@ function blurManualTimeInput() {
 
 function openManualTimeEntry({ initialDigits = '', focusStrategy = 'deferred' } = {}) {
     if (initialDigits && manualEntryBlocked()) return;
-    if (timer.getState() !== 'idle' && timer.getState() !== 'stopped') return;
+    if (!canUseAppControls()) return;
 
     const manualEntryEl = getEl('manual-time-entry');
     if (!manualEntryEl) return;
@@ -4714,7 +4721,17 @@ function syncPersistentManualEntryMode() {
     }
 }
 
-async function commitSolve(elapsed, penalty = null, { isManual = false, phaseSplits = [], phaseCount = 1 } = {}) {
+let runningScramble;
+function readScrambleContext() {
+    return {
+        text: currentScramble,
+        type: getCurrentScrambleType(),
+        trainerCase: getCurrentTrainerCase(),
+        isManual: isCurrentScrambleManual(),
+    };
+}
+
+async function commitSolve(elapsed, penalty = null, { scramble = readScrambleContext(), isManual = scramble.isManual, phaseSplits = [], phaseCount = 1 } = {}) {
     syncStatsCacheWithFilteredSolves();
     const previousStats = {
         best: {
@@ -4722,12 +4739,11 @@ async function commitSolve(elapsed, penalty = null, { isManual = false, phaseSpl
         },
     };
     _skipSolveAddedRefresh = true;
-    const trainerCase = getCurrentTrainerCase();
-    const solve = sessionManager.addSolve(elapsed, currentScramble, isManual, penalty, {
+    const solve = sessionManager.addSolve(elapsed, scramble.text, isManual, penalty, {
         phaseSplits,
         phaseCount,
-        trainerCase,
-        scrambleType: getCurrentScrambleType(),
+        trainerCase: scramble.trainerCase,
+        scrambleType: scramble.type,
     });
     _skipSolveAddedRefresh = false;
     if (!Array.isArray(phaseSplits) || phaseSplits.length < 2) {
@@ -6287,6 +6303,7 @@ function scheduleScramblePreviewThemeRefresh() {
 }
 
 function openScramblePreviewModal() {
+    if (!canUseAppControls()) return;
     if (!scramblePreviewOverlayEl || isScramblePreviewModalOpen()) return;
     pushHistoryState();
     scramblePreviewOverlayEl.classList.add('active');
@@ -6375,28 +6392,31 @@ function initTrainerCasesModal() {
             all: (id) => sessionManager.getTrainerCaseSolvesSnapshot(id),
         },
         history: { push: pushHistoryState, adopt: adoptHistoryInterceptionState, dismiss: backToDismiss },
-        canOpen: () => canOpenSettingsPanel() && !hasBlockingOverlayOpen() && !isSettingsPanelBlocking(),
+        canOpen: () => canUseAppControls() && !hasBlockingOverlayOpen() && !isSettingsPanelBlocking(),
+        captureInteraction: interactions.capture,
         selection: getTrainerCaseSelection,
         activeType: getSelectedScrambleType,
         saveSelection: setTrainerCaseSelection,
         async switchType(type) {
             const sessionId = sessionManager.getActiveSessionId();
-            const current = () => sessionManager.getActiveSessionId() === sessionId && !battleManager.isJoined();
+            const eligible = interactions.capture();
+            const current = () => eligible() && sessionManager.getActiveSessionId() === sessionId && !battleManager.isJoined();
             await applyActiveSessionScrambleType(type, {
                 loadScramble: false, allowWhileLoading: true, shouldApply: current,
             });
             return current() && getSelectedScrambleType() === type;
         },
         async reload(type) {
-            if (getSelectedScrambleType() === type && !battleManager.isJoined()) await reloadScrambleForSelectedType();
+            if (canUseAppControls() && getSelectedScrambleType() === type && !battleManager.isJoined()) await reloadScrambleForSelectedType();
         },
         confirmDiscard: async () => (await customConfirmChoice('Discard unsaved case selection changes?', {
             cancelLabel: 'Keep editing', okLabel: 'Discard changes', okValue: true,
             okClassName: 'btn-danger', defaultAction: 'cancel',
         })) === true,
         showSolve(solve, index, detailLabel, back) {
+            if (!showSolveDetail(solve, index, null, { enableStatNavigation: false, detailLabel })) return false;
             setModalCloseHandler(back);
-            showSolveDetail(solve, index, null, { enableStatNavigation: false, detailLabel });
+            return true;
         },
     });
     const button = getEl('btn-trainer-stats');
@@ -6492,7 +6512,8 @@ async function init() {
         // Kick off initial scramble immediately without waiting for secondary UI/modal wiring
         void loadNewScramble();
     }
-    initModal();
+    initInteractionGuards();
+    initModal(canUseAppControls);
     setModalRetryHandler(retrySolveFromDetail);
     initSessions();
     initSaveRecoveryNotice();
@@ -6733,6 +6754,7 @@ async function init() {
     scheduleBackgroundDailyStreakHydration();
 
     graphEvents.on('nodeClick', (payload) => {
+        if (!canUseAppControls()) return;
         const interaction = typeof payload === 'number' ? { idx: payload } : payload;
         const solves = sessionManager.getFilteredSolves();
         const stats = statsCache.getStats();
@@ -7763,6 +7785,7 @@ function initCustomSelectMenus() {
     });
 
     document.addEventListener('pointerdown', (event) => {
+        if (!canUseAppControls()) return;
         if (event.target instanceof Element && (event.target.closest('.custom-select-menu') || event.target.closest('.floating-move-session-dropdown'))) return;
         closeCustomSelectMenus();
     }, true);
@@ -7837,12 +7860,13 @@ async function retrySolveFromDetail(solve, type, { shouldApply = () => true } = 
     if (battleManager.isJoined() || isBattleEnvironmentActive) {
         return 'Leave battle mode to retry a solve.';
     }
-    if (!canOpenSettingsPanel()) return 'Stop the timer before retrying a solve.';
+    if (!canUseAppControls()) return 'Stop the timer before retrying a solve.';
     const sessionId = sessionManager.getActiveSessionId();
     const requestId = scrambleUiRequestId;
-    const canRetry = () => shouldApply() && requestId === scrambleUiRequestId
+    const eligible = interactions.capture();
+    const canRetry = () => eligible() && shouldApply() && requestId === scrambleUiRequestId
         && sessionId === sessionManager.getActiveSessionId()
-        && canOpenSettingsPanel() && !battleManager.isJoined() && !isBattleEnvironmentActive;
+        && canUseAppControls() && !battleManager.isJoined() && !isBattleEnvironmentActive;
     // Cancelled selections restore the session's persisted puzzle as well as
     // leaving the active scramble and its history intact.
     if (sessionId) await sessionManager.setSessionScrambleType(sessionId, type, { shouldApply: canRetry });
@@ -7879,6 +7903,7 @@ async function applyActiveSessionScrambleType(nextType, {
     allowWhileLoading = false,
     shouldApply = null,
 } = {}) {
+    if (!canUseAppControls()) return false;
     if (!allowWhileLoading && document.getElementById('scramble-text')?.classList.contains('loading')) return false;
     if (battleManager.isJoined() || isBattleEnvironmentActive || sessionManager.isReplacingSession()) return false;
 
@@ -7886,7 +7911,7 @@ async function applyActiveSessionScrambleType(nextType, {
     if (activeSessionId) {
         const requestId = ++sessionPuzzleRequestId;
         const current = () => activeSessionId === sessionManager.getActiveSessionId()
-            && requestId === sessionPuzzleRequestId && canOpenSettingsPanel()
+            && requestId === sessionPuzzleRequestId && canUseAppControls()
             && !battleManager.isJoined() && !isBattleEnvironmentActive && (!shouldApply || shouldApply());
         try {
             await sessionManager.setSessionScrambleType(activeSessionId, nextType, { shouldApply: current });
@@ -7920,6 +7945,16 @@ async function syncScrambleTypeWithActiveSession({ loadScramble = false } = {}) 
     }
 
     return changed;
+}
+
+// Invalidate both foreground revisions without stopping queue replenishment.
+function discardPendingScramble() {
+    const request = pendingScrambleRequest;
+    if (request?.id !== scrambleUiRequestId) return null;
+    pendingScrambleRequest = null;
+    ++scrambleUiRequestId;
+    cancelPendingScramble();
+    return request;
 }
 
 async function loadNewScramble() {
@@ -7959,6 +7994,7 @@ async function loadNewScramble() {
     }, 120);
 
     try {
+        pendingScrambleRequest = { id: requestId, kind: 'draw', type: requestedType };
         const nextScramble = await getScramble();
         if (requestId !== scrambleUiRequestId || nextScramble == null) return '';
         currentScramble = nextScramble;
@@ -7968,6 +8004,7 @@ async function loadNewScramble() {
         console.error('Failed to load scramble:', error);
         showScrambleRetry(el, requestId);
     } finally {
+        if (pendingScrambleRequest?.id === requestId) pendingScrambleRequest = null;
         window.clearTimeout(loadingTimer);
     }
 }
@@ -7982,7 +8019,7 @@ function showScrambleRetry(el, requestId) {
     retry.textContent = 'Retry';
     retry.addEventListener('click', (event) => {
         event.stopPropagation();
-        if (requestId !== scrambleUiRequestId || !canOpenSettingsPanel()
+        if (requestId !== scrambleUiRequestId || !canUseAppControls()
             || battleManager.isJoined() || isBattleEnvironmentActive) return;
         retry.disabled = true;
         void loadNewScramble();
@@ -8130,8 +8167,9 @@ function updateScrambleUI(scrambleStr) {
 }
 
 async function loadNextScramble({ preserveManualTimeFocus = false } = {}) {
+    if (!canUseAppControls()) return false;
     const refocusManualInput = () => {
-        if (preserveManualTimeFocus && isManualTimeEntryActive() && isPersistentTypingEntryModeEnabled()) {
+        if (canUseAppControls() && preserveManualTimeFocus && isManualTimeEntryActive() && isPersistentTypingEntryModeEnabled()) {
             focusManualTimeInput();
         }
     };
@@ -8153,6 +8191,7 @@ async function loadNextScramble({ preserveManualTimeFocus = false } = {}) {
     }, 120);
 
     try {
+        pendingScrambleRequest = { id: requestId, kind: 'next' };
         const nextScramble = await getNextScramble();
         if (requestId !== scrambleUiRequestId || nextScramble == null) return false;
         updateScrambleUI(nextScramble);
@@ -8163,6 +8202,7 @@ async function loadNextScramble({ preserveManualTimeFocus = false } = {}) {
         showScrambleRetry(textEl, requestId);
         return false;
     } finally {
+        if (pendingScrambleRequest?.id === requestId) pendingScrambleRequest = null;
         window.clearTimeout(loadingTimer);
         refocusManualInput();
     }
@@ -8225,7 +8265,9 @@ function initScrambleControls() {
         keepSubsetOpen = false,
         menuEl = null,
     } = {}) {
+        const current = interactions.capture();
         const changed = await applyActiveSessionScrambleType(nextType, { loadScramble: false });
+        if (!current()) return;
         if (closeAfterSelect) {
             closeScrambleTypeMenus();
         }
@@ -8257,6 +8299,7 @@ function initScrambleControls() {
     // 1. Copy
     textEl.addEventListener('click', () => {
         if (textEl.classList.contains('loading')) return;
+        if (!canUseAppControls()) return copyCurrentScrambleToClipboard();
         closeScrambleTypeMenus();
         if (mobileViewportQuery.matches) {
             clearNewBestAlert();
@@ -8272,6 +8315,7 @@ function initScrambleControls() {
     });
 
     copyBtn?.addEventListener('click', () => {
+        if (!canUseAppControls()) return copyCurrentScrambleToClipboard();
         closeScrambleTypeMenus();
         copyCurrentScrambleToClipboard();
         setScrambleActionsVisible(false);
@@ -8303,6 +8347,7 @@ function initScrambleControls() {
         });
 
         dropdownEl?.addEventListener('pointerover', (event) => {
+            if (!canUseAppControls()) return;
             if (coarsePointerQuery.matches || (event instanceof PointerEvent && event.pointerType !== 'mouse')) return;
             if (!menuEl.classList.contains('open')) return;
 
@@ -8381,6 +8426,7 @@ function initScrambleControls() {
 
     // 2. Edit
     function startEdit() {
+        if (!canUseAppControls()) return;
         if (battleManager.isJoined()) return;
         if (textEl.classList.contains('loading')) return;
         setScrambleActionsVisible(false);
@@ -8396,6 +8442,7 @@ function initScrambleControls() {
             // Render initially so it's populated when modal opens
             renderScramblePreviewDisplays(currentScramble);
 
+            const current = interactions.capture();
             customPrompt('', currentScramble, 1000, 'Edit scramble', 'Enter scramble...', (val) => {
                 renderScramblePreviewDisplays(val);
             }).then((val) => {
@@ -8404,12 +8451,13 @@ function initScrambleControls() {
                     if (promptInput) promptInput.classList.remove('scramble-font');
                 }, 300);
 
-                if (val === null) {
+                if (!current() || val === null) {
                     renderScramblePreviewDisplays(currentScramble);
                     return;
                 }
                 const trimmed = val.trim();
                 if (trimmed !== currentScramble) {
+                    discardPendingScramble();
                     setCurrentScramble(trimmed);
                     updateScrambleUI(trimmed);
                 } else {
@@ -8437,7 +8485,8 @@ function initScrambleControls() {
         textEl.style.display = 'block';
         inputEl.style.display = 'none';
 
-        if (val !== currentScramble) {
+        if (canUseAppControls() && val !== currentScramble) {
+            discardPendingScramble();
             setCurrentScramble(val);
             updateScrambleUI(val);
         } else {
@@ -8473,10 +8522,14 @@ function initScrambleControls() {
 
     // 3. Navigation
     prevBtn.addEventListener('click', () => {
+        if (!canUseAppControls()) return;
         if (textEl.classList.contains('loading')) return;
         closeScrambleTypeMenus();
         const s = getPrevScramble();
-        if (s !== null) updateScrambleUI(s);
+        if (s !== null) {
+            discardPendingScramble();
+            updateScrambleUI(s);
+        }
     });
 
     nextBtn.addEventListener('click', () => {
@@ -8484,6 +8537,7 @@ function initScrambleControls() {
     });
 
     document.addEventListener('pointerdown', (event) => {
+        if (!canUseAppControls()) return;
         if (event.target instanceof Element && event.target.closest('.scramble-type-menu')) return;
         closeScrambleTypeMenus();
         if (!mobileViewportQuery.matches) return;
@@ -9144,11 +9198,6 @@ function getShiftStatShortcutType(event) {
     return slots[slotIndex]?.statType || null;
 }
 
-function canOpenSettingsPanel() {
-    const state = timer.getState();
-    return state === 'idle' || state === 'stopped';
-}
-
 function toggleDeltaDisplayShortcut() {
     const nextShowDelta = !settings.get('showDelta');
     settings.set('showDelta', nextShowDelta);
@@ -9272,7 +9321,7 @@ function scheduleLazySettingsPanelInit() {
 function openSettingsPanel({ isSwitching = false } = {}) {
     ensureSettingsPanelInitialized();
     if (!settingsOverlayEl) return false;
-    if (!settingsOverlayEl.classList.contains('active') && !canOpenSettingsPanel()) return false;
+    if (!settingsOverlayEl.classList.contains('active') && !canUseAppControls()) return false;
 
     if (!isSwitching) pushHistoryState();
     settingsOverlayEl.classList.add('active');
@@ -9302,7 +9351,7 @@ function closeSettingsPanel({ isPopState = false, isSwitching = false } = {}) {
 
 function openKeyboardShortcutsOverlay({ closeSettings = false, isSwitching = false } = {}) {
     if (!shortcutsOverlayEl) return false;
-    if (!shortcutsOverlayEl.classList.contains('active') && !canOpenSettingsPanel()) return false;
+    if (!shortcutsOverlayEl.classList.contains('active') && !canUseAppControls()) return false;
 
     if (closeSettings) closeSettingsPanel({ isSwitching: true });
     if (!isSwitching) pushHistoryState();
@@ -9381,7 +9430,7 @@ function initKeyboardShortcuts() {
         if (e.key !== 'Escape') return;
         if (!isPersistentTypingEntryModeEnabled() || isManualTimeInputFocused()) return;
         if (hasBlockingOverlayOpen() || isSettingsPanelBlocking()) return;
-        if (timer.getState() !== 'idle' && timer.getState() !== 'stopped') return;
+        if (!canUseAppControls()) return;
         if (!isMobilePanelShortcutAllowed('timer')) return;
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
 
@@ -9403,6 +9452,10 @@ function initKeyboardShortcuts() {
         const normalizedKey = String(e.key).toLowerCase();
         const isSelectAllShortcut = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && normalizedKey === 'a';
         const isSearchShortcut = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && normalizedKey === 'f';
+        if (!canUseAppControls()) {
+            if (isSearchShortcut || isSelectAllShortcut || isShortcutHelpKey) e.preventDefault();
+            return;
+        }
         if (isShortcutHelpKey) {
             e.preventDefault();
 
@@ -9424,8 +9477,6 @@ function initKeyboardShortcuts() {
 
         if (isSearchShortcut) {
             if (hasBlockingOverlayOpen() || isSettingsPanelBlocking()) return;
-            if (timer.getState() !== 'idle' && timer.getState() !== 'stopped') return;
-
             e.preventDefault();
             switchToMobileStatsPanelForShortcut();
             closeCustomSelectMenus();
@@ -9493,8 +9544,6 @@ function initKeyboardShortcuts() {
 
         if (isSelectAllShortcut) {
             if (hasBlockingOverlayOpen() || isSettingsPanelBlocking()) return;
-            if (timer.getState() !== 'idle' && timer.getState() !== 'stopped') return;
-
             e.preventDefault();
             switchToMobileStatsPanelForShortcut();
             selectAllCurrentTableSolves();
@@ -9516,9 +9565,6 @@ function initKeyboardShortcuts() {
         const altScrambleTypeShortcut = getAltScrambleTypeShortcut(e);
 
         if (isManualTimeInputFocused() && (e.code === 'Period' || e.code === 'Comma')) return;
-
-        // Ignore if timer is running or holding
-        if (timer.getState() !== 'idle' && timer.getState() !== 'stopped') return;
 
         if (altSessionShortcutOffset || altScrambleTypeShortcut) {
             if (isSolveModalActive) return;
@@ -10077,19 +10123,18 @@ async function onSolveComplete(elapsed, penalty = null, phaseInfo = {}) {
         renderPhaseSplitDisplay(finalPhaseSplits);
     }
 
-    try {
-        await commitSolve(elapsed, penalty, {
-            isManual: isCurrentScrambleManual(),
-            phaseSplits: finalPhaseSplits,
-            phaseCount: phaseInfo?.phaseCount || 1,
-        });
-    } finally {
-        backToDismiss();
-    }
+    // Release our marker synchronously. A slow next draw or upload must
+    // never dismiss a later solve or a dialog opened after this stop.
+    if (!hasBlockingOverlayOpen() && !isSettingsPanelBlocking()) backToDismiss();
+    await commitSolve(elapsed, penalty, {
+        scramble: runningScramble,
+        phaseSplits: finalPhaseSplits,
+        phaseCount: phaseInfo?.phaseCount || 1,
+    });
 }
 
 function onTimerStarted() {
-    pushHistoryState();
+    if (!suspendedDialogs.length) pushHistoryState();
     renderPhaseSplitDisplay([], { phaseCount: getConfiguredPhaseCount() });
     // Info hidden via onTimerStateChange
 }
@@ -10236,8 +10281,108 @@ function onInspectionAlert(seconds) {
     }
 }
 
-function onTimerStateChange(state) {
-    if (state !== 'idle' && state !== 'stopped') sessions.cancelSelection();
+// Keep controls as hit targets while visible. Making a panel inert would turn a
+// tap on a disabled action into a press on the timer/background underneath it.
+const appControlSelector = [
+    'button', 'input', 'textarea', 'select', 'a', '[role="button"]', '[data-no-timer-start]',
+    '.panel', '.modal-overlay', '.settings-overlay', '#timer-info', '#mobile-panel-tabs',
+    '.custom-select-menu', '.scramble-type-menu', '.floating-move-session-dropdown',
+].join(', ');
+
+let timerMenus;
+function initInteractionGuards() {
+    timerMenus = document.querySelectorAll('.custom-select-menu, .scramble-type-menu');
+    const guard = (event) => {
+        if (canUseAppControls()) return;
+        const target = event.target;
+        if (!(target instanceof Element) || target.closest('#inspection-cancel-wrap')) return;
+        // The camera layout can move the actual timer inside a panel.
+        if (target.closest('#timer-display-wrapper') && !target.closest('button, input')) return;
+        if (!target.closest(appControlSelector)) return;
+        if (event.type === 'focusin') {
+            if (target instanceof HTMLElement) target.blur();
+            return;
+        }
+        // A queued reload still needs to report the update guard's refusal.
+        if (event.type === 'click' && target.closest('#changelog-build .reload, .sw-update-toast-reload')) return;
+        if (!document.body.classList.contains('solving') && !target.closest('.modal-overlay')
+            && target.closest('#scramble-text:not(.loading):not(:has(button)), #btn-copy-scramble, #graph-controls [data-action], #btn-graph-tools')) {
+            if (event.type === 'pointerdown') event.preventDefault();
+            return;
+        }
+        // Leave scrolling, hover and pointer release alone. Block activation
+        // before dynamic table/menu handlers, default focus or timer dispatch.
+        if (event.type === 'click' || target.closest('button, input, textarea, select, a, [tabindex]')) {
+            event.preventDefault();
+        }
+        event.stopImmediatePropagation();
+    };
+    document.addEventListener('pointerdown', guard, true);
+    document.addEventListener('click', guard, true);
+    document.addEventListener('focusin', guard, true);
+    window.addEventListener('keydown', (event) => {
+        if (canUseAppControls()) return;
+        if (event.key === 'Tab') event.preventDefault();
+        // Only hardware can start behind an existing blocking dialog. Keep
+        // its shortcuts (including Enter-to-confirm) suspended until stop.
+        if (suspendedDialogs.length) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (event.key === 'Escape') timer.cancelInspection();
+        }
+    }, true);
+}
+
+let suspendedDialogs = [];
+function takeTimerInput() {
+    sessions.cancelSelection();
+    interactions.invalidate();
+    ++sessionPuzzleRequestId;
+    if (!trainerDialog?.isOpen()) trainerDialog?.dispose();
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+        document.activeElement.blur();
+    }
+    if (isHardwareTimeEntryMode(getSelectedTimeEntryMode())) {
+        suspendedDialogs = Array.from(document.querySelectorAll('.modal-overlay.active:not([inert]), .settings-overlay.active:not([inert])'));
+        for (const dialog of suspendedDialogs) dialog.inert = true;
+    }
+    const interrupted = discardPendingScramble();
+    if (interrupted) {
+        // Remember initial draws, puzzle changes, advancement and Retry.
+        // An optional Next never schedules a replacement on cancellation.
+        if (interrupted.kind === 'draw') {
+            pendingScrambleRequest = { id: scrambleUiRequestId, kind: 'interrupted', type: interrupted.type };
+        }
+        const text = getEl('scramble-text');
+        if (interrupted.kind === 'next' && !currentScramble) {
+            // Next can also be requested from the initial failure screen.
+            showScrambleRetry(text, scrambleUiRequestId);
+        } else if (currentScramble && (text.classList.contains('loading') || text.querySelector('button'))) {
+            renderScrambleText(currentScramble);
+            text.classList.remove('loading');
+        }
+    }
+}
+
+function onTimerStateChange(state, previous) {
+    const active = !allowsAppInteraction(state);
+    if (active && allowsAppInteraction(previous)) takeTimerInput();
+    if (!active && !allowsAppInteraction(previous)) {
+        for (const dialog of suspendedDialogs) dialog.inert = false;
+        suspendedDialogs = [];
+        // Inspection cancellation can restore STOPPED too. Only a stop from
+        // RUNNING is followed by commitSolve's own advancement.
+        const request = pendingScrambleRequest;
+        if (request?.kind === 'interrupted') {
+            pendingScrambleRequest = null;
+            const completed = previous === TimerState.RUNNING && state === TimerState.STOPPED;
+            if (!completed && request.id === scrambleUiRequestId && request.type === getSelectedScrambleType()
+                && !battleManager.isJoined() && !isBattleEnvironmentActive) {
+                void loadNewScramble();
+            }
+        }
+    }
+    if (state === TimerState.RUNNING && previous !== state) runningScramble = readScrambleContext();
     syncInspectionSpeechUnlockPromptVisibility();
     syncInspectionCancelControl(state);
     syncServiceWorkerUpdateToastState();
@@ -10247,9 +10392,8 @@ function onTimerStateChange(state) {
     const deltaEl = document.getElementById('timer-delta');
     const timerDisplayWrapper = document.getElementById('timer-display-wrapper');
     const shouldFocusTimer = state === 'running' || state === 'ready' || isInspectionState(state);
-    const shouldLockMobileScramble = state !== 'idle' && state !== 'stopped';
 
-    if (mobileViewportQuery.matches && shouldLockMobileScramble) {
+    if (mobileViewportQuery.matches && active) {
         lockMobileScrambleLayoutFreeze();
     }
 
@@ -10259,7 +10403,7 @@ function onTimerStateChange(state) {
 
     const isPreSolveState = state === 'holding' || state === 'ready' || isInspectionState(state);
 
-    if (state !== 'idle' && state !== 'stopped') {
+    if (active) {
         if (quickActionsState.manualEntryActive) {
             closeManualTimeEntry({ restoreQuickActions: false });
         } else if (quickActionsState.visible) {
@@ -10275,7 +10419,12 @@ function onTimerStateChange(state) {
     // Toggle solving class for focus mode
     const hideUIWhileSolving = settings.get('hideUIWhileSolving');
     const actualShouldHideUI = mobileViewportQuery.matches ? shouldFocusTimer : (shouldFocusTimer && hideUIWhileSolving);
-    document.body.classList.toggle('solving', actualShouldHideUI);
+    if (document.body.classList.contains('solving') !== actualShouldHideUI) {
+        document.body.classList.toggle('solving', actualShouldHideUI);
+        for (const menu of timerMenus) {
+            menu.inert = actualShouldHideUI;
+        }
+    }
 
     if (timerDisplayWrapper) scheduleViewportLayoutSync();
 
@@ -10288,7 +10437,7 @@ function onTimerStateChange(state) {
         clearInspectionAlert();
     }
 
-    if (state !== 'idle' && state !== 'stopped') {
+    if (active) {
         clearNewBestAlert();
         clearPenaltyShortcutAlert();
     }
@@ -10502,8 +10651,9 @@ function getDistributionOptionsForContext(sourceContext) {
 
 async function showScopedTimeDistribution() {
     try {
+        const current = interactions.capture();
         const mod = await ensureDistributionModule();
-        if (!canOpenSettingsPanel()) return;
+        if (!current()) return;
         // Session, search, and phase source may have changed during the first import.
         const scopedSolves = getSearchScopedSolves();
         const { sourceContext } = getGraphDistributionSourceData(scopedSolves);
@@ -12199,6 +12349,7 @@ function closeSessionStatsModal({ isPopState = false, preserveHistoryState = fal
 }
 
 function showSessionStatsModal({ preserveHistoryState = false } = {}) {
+    if (!canUseAppControls()) return;
     if (!sessionStatsOverlayEl) return;
 
     if (!isSessionStatsModalOpen() && !preserveHistoryState) pushHistoryState();
@@ -14451,7 +14602,7 @@ function initFilterControls() {
         if (!isCustom || !focus) return;
 
         window.requestAnimationFrame(() => {
-            if (filterSelect.value !== 'custom') return;
+            if (!canUseAppControls() || filterSelect.value !== 'custom') return;
             customInput.focus({ preventScroll: true });
             if (typeof customInput.setSelectionRange === 'function') {
                 const len = customInput.value.length;
@@ -14527,7 +14678,7 @@ function syncSearchMenuVisibility({ focusInput = false } = {}) {
         updateSearchBulkActionUI();
         if (focusInput) {
             window.requestAnimationFrame(() => {
-                document.getElementById('stats-search-input')?.focus();
+                if (canUseAppControls() && isSearchActive) document.getElementById('stats-search-input')?.focus();
             });
         }
     } else {

@@ -681,7 +681,10 @@ export function armModalGhostClickGuard(point = null) {
     _ghostClickGuardTimeout = window.setTimeout(clearModalGhostClickGuard, MODAL_GHOST_CLICK_GUARD_MS);
 }
 
-export function initModal() {
+let canInteract = () => true;
+
+export function initModal(allowed) {
+    canInteract = allowed;
     _overlay = document.getElementById('modal-overlay');
     _secondaryLayer = document.getElementById('modal-secondary-layer');
     _textarea = document.getElementById('modal-textarea');
@@ -1134,6 +1137,7 @@ export function customConfirmChoice(message, {
     okClassName = 'btn-danger',
     defaultAction = 'ok',
 } = {}) {
+    if (!canInteract()) return Promise.resolve(null);
     return new Promise((resolve) => {
         const overlay = document.getElementById('confirm-overlay');
         const msgEl = document.getElementById('confirm-message');
@@ -1252,6 +1256,7 @@ export function customConfirm(message) {
  * Returns a Promise that resolves to the input value (string) or null (Cancel).
  */
 export function customPrompt(message, defaultValue = '', maxLength = 100, title = 'Session name', placeholder = '', onInputCb = null) {
+    if (!canInteract()) return Promise.resolve(null);
     return new Promise((resolve) => {
         const overlay = document.getElementById('prompt-overlay');
         const titleEl = document.getElementById('prompt-title');
@@ -1975,6 +1980,7 @@ export function getModalSelectionContext() {
 }
 
 export function showTextDetail(title, textOrBuilder, options = {}) {
+    if (!canInteract()) return;
     const buildText = typeof textOrBuilder === 'function' ? textOrBuilder : null;
     const source = {
         type: 'text',
@@ -1999,6 +2005,7 @@ export function showTextDetail(title, textOrBuilder, options = {}) {
  * Show a single solve detail.
  */
 export function showSolveDetail(solve, index, isBest = null, { enableStatNavigation = true, targetLayer = MODAL_LAYER_PRIMARY, detailLabel = null, formatSolve = null, statSource = null } = {}) {
+    if (!canInteract()) return false;
     if (targetLayer === MODAL_LAYER_SECONDARY) {
         _secondaryCurrentSolveIndex = index;
         _secondarySelectedStatContext = null;
@@ -2056,6 +2063,7 @@ export function showSolveDetail(solve, index, isBest = null, { enableStatNavigat
     } else {
         _showModal(title, text, solve, detailPayload);
     }
+    return true;
 }
 
 /**
@@ -2067,6 +2075,7 @@ export function showSolveDetail(solve, index, isBest = null, { enableStatNavigat
  * @param {{ statType?: string, endIndex?: number, endSolveId?: string } | null} selectionContext
  */
 export function showAverageDetail(label, value, solves, trim = 1, selectionContext = null, { targetLayer = MODAL_LAYER_PRIMARY, times = null, formatSolve = null, formatMobileSolve = null, showMobilePhaseSplits = true } = {}) {
+    if (!canInteract()) return;
     if (targetLayer === MODAL_LAYER_SECONDARY) {
         _secondaryCurrentSolveIndex = null;
         _secondarySelectedStatContext = null;
