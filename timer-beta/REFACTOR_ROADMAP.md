@@ -60,13 +60,21 @@ Run `npm run build` then `npx playwright test e2e/update.spec.ts --project=built
 
 ## Phase 2A.1c build visibility and manual checks
 
-Implementation complete for independent assessment. [Settings → Interface → Changelog](ARCHITECTURE.md#build-visibility-and-manual-checks-phase-2a1c) shows the running build and checks the hosted release on demand. The typed monitor shares automatic detection and the guarded reload with the existing notice. Phase 2A.2 is the next planned migration, covering session controls.
+Merged and deployed with PR #5 at `f722b84`. [Settings → Interface → Changelog](ARCHITECTURE.md#build-visibility-and-manual-checks-phase-2a1c) shows the running build and checks the hosted release on demand. The typed monitor shares automatic detection and the guarded reload with the existing notice.
 
 Run `node --test tests/service-worker-update.test.mjs` and `npx vitest run src/app/updates.test.ts src/features/updates` for lifecycle, validation, timeout, conflict and reload guards. Run `npm run build` then `npx playwright test e2e/update.spec.ts --project=built` for host requests under a controller, copying, offline and failed-install retries, dismissal, Retry save, older tabs, development and compact layouts. Use `npm run verify` and the [combined-site checks](../DEPLOYMENT.md#verify-from-a-clean-git-checkout) before release. Check real devices and deployment cache behavior separately.
 
+## Phase 2A.2a typed session integration
+
+Implemented locally on `codex/session-integration` from `f722b84`. Independent assessment, manual acceptance, merge and deployment are pending. The [typed session boundary](ARCHITECTURE.md#typed-session-integration-phase-2a2a) drives both legacy menus, actions, Alt navigation and recovery. Search and save recovery subscribe separately. Literal name rendering fixes the reproduced loss of markup-like text and decoding of entities. Shared prompt exits, focus and Back behavior are unchanged.
+
+Run `node --test tests/session-operations.test.mjs` for real manager notifications, delayed ownership, partial success, lazy reads and recovery. Use `npx vitest run src/features/sessions` for controlled guards, dialogs, feedback, subscriber isolation and disposal. Run `npm run build` then `npx playwright test e2e/session.spec.ts --project=built` for the two menus, option reuse, literal names across reload, bulk operations, delayed and failed writes, synthetic hardware and recovery across two tabs. The update suite covers reload blocking until Retry save succeeds. Use disposable profiles. Run `node --test tests/*.test.mjs` at the repository root and `npm run verify` here for the full gate.
+
+The local Node 24.15.0 gate passed with 29 regular Node tests, 190 beta Node tests, 59 Vitest cases, 64 Playwright runs and zero strict check errors or warnings. Built Chromium comparisons at 1440×900, 390×844, 568×320 and 844×390 matched baseline dropdown geometry and timer exclusion. Keeping options across pending selections initially left focus inside a closed menu. Blurring the chosen option restored the baseline behavior. The browser test checks for hidden focus and retained options together. Desktop and portrait also received an OLED smoke check.
+
 ## Remaining boundaries and risks
 
-- `js/app.js` still has roughly 18,100 lines. It owns keyboard routing, much of history and focus, menus, panel layout, theme application, settings, timer UI, hardware orchestration, session controls, graphs and battles. Shared confirm and solve details remain in `js/modal.js`.
+- `js/app.js` still has roughly 18,200 lines. It owns keyboard routing, much of history and focus, menus, panel layout, theme application, settings, timer UI, hardware orchestration, legacy session DOM and shell effects, graphs and battles. Shared confirm and solve details remain in `js/modal.js`.
 - Legacy JS is not generally type checked. The settings scope model covers the scope map. Solve and session read models cover the trainer's needs. Full settings, solve, session, worker and backup schemas remain incremental work. The legacy Node suite still uses VM extraction outside migrated areas.
 - `js/scramble.js` owns the queue and worker integration. Classic worker configs must match the registry. Regenerating case data or changing vendored algorithms needs the exhaustive state tests. No timer ticks pass through Svelte.
 - Raw csTimer rows load at startup for synchronous case validation. Large grids keep controls accessible while deferring SVGs. Stats cancellation prevents stale publication, but an IndexedDB cursor already running can finish. Selection storage and session metadata use separate stores and can succeed independently.
@@ -75,7 +83,7 @@ Run `node --test tests/service-worker-update.test.mjs` and `npx vitest run src/a
 
 ## Phase 2 objectives
 
-1. For Phase 2A.2, expose committed selection, pending intent, operation results and save status through typed ports. Move the session controls into a Svelte feature using the existing manager. Retain the operation tests and add focus, Back and shortcut parity checks before removing the legacy handlers.
+1. For Phase 2A.2b, replace only the legacy session presentation and its bindings with Svelte. Subscribe to the existing document feature, render committed selection and availability, and dispatch its commands. Preserve search and recovery consumers, timer exclusion and keyboard routing. Cover focus, Back, touch, menu placement and shortcut parity before retiring legacy controls. Keep the shared menu infrastructure for its other users.
 2. Introduce a typed application composition point. Extract shared modal history, focus restoration and shortcut ownership with tests for stacked dialogs, typing mode, active inspection and mobile Back. Move the trainer's ports out of the legacy shell as these become available.
 3. Move settings, timer presentation, session management and statistics panels to feature-owned Svelte views in small complete slices. Subscribe only to the changes each view needs. Keep the high-frequency display and timing engine isolated. Preserve selected-session and filtered-stat semantics, graph virtualization and deferred panels.
 4. Remove each superseded renderer and its event handlers immediately. Replace the associated source-extraction tests with API and browser tests. Retire `js/app.js` when the last integration is moved.

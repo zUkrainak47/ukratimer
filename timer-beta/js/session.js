@@ -442,7 +442,9 @@ class SessionManager extends EventEmitter {
         await Promise.all(pendingUpdates);
     }
 
-    async _loadSolvesFor(sessionId, isCurrent = () => true) {
+    // Echo the optional caller token only on sessionMissing. It never determines
+    // activation ownership, and existing listeners still receive the same detail.
+    async _loadSolvesFor(sessionId, isCurrent = () => true, origin) {
         const session = this.getSessionById(sessionId);
         if (!session) return false;
         while (true) {
@@ -473,7 +475,7 @@ class SessionManager extends EventEmitter {
             }
             if (!sessionExists) {
                 // Keep the existing in-memory copy, including recoverable solves.
-                this.emit('sessionMissing', { id: sessionId, name: session.name });
+                this.emit('sessionMissing', { id: sessionId, name: session.name }, origin);
                 return false;
             }
             let hasFailedSolveUpdates = false;
@@ -499,8 +501,10 @@ class SessionManager extends EventEmitter {
             }
             session.storageRevision = storageRevision;
             session.storageDiverged = unsaved.length > 0 || hasFailedSolveUpdates || hasFailedSolveDeletes;
+            const previousCount = session.solveCount;
             setSessionSolves(session, solves, true, { storageChunksCanonical: !session.storageDiverged && storageChunksCanonical });
             this._statsMutationGeneration += 1;
+            if (session.solveCount !== previousCount) this._notifySession('sessionStateChanged', 'summaries');
             return true;
         }
     }
@@ -517,12 +521,12 @@ class SessionManager extends EventEmitter {
         };
     }
 
-    async _persistSessionMetadata(fields) {
+    async _persistSessionMetadata(fields, origin) {
         const updated = await db.updateSession(fields);
         const session = this.getSessionById(fields.id);
         if (!session) return false;
         if (updated === false) {
-            this.emit('sessionMissing', { id: session.id, name: session.name });
+            this.emit('sessionMissing', { id: session.id, name: session.name }, origin);
             return false;
         }
         return true;
@@ -551,6 +555,10 @@ class SessionManager extends EventEmitter {
     }
 
     // --- Session CRUD ---
+
+    getSessionSummaries() {
+        return this._sessions.map(({ id, name, solveCount }) => ({ id, name, solveCount }));
+    }
 
     getSessions() {
         return this._sessions.map((s) => ({
@@ -601,7 +609,9 @@ class SessionManager extends EventEmitter {
     }
 
     cancelPendingActivation() {
+        if (!this._activation) return;
         this._activation = null;
+        this._notifySession('sessionStateChanged', 'controls');
     }
 
     isReplacingSession() {
@@ -629,10 +639,14 @@ class SessionManager extends EventEmitter {
         if (this._listChange) throw new Error('Another session operation is in progress.');
         this._listChange = kind;
         try {
-            return await this._trackSessionOperation(action());
+            const operation = this._trackSessionOperation(action());
+            // Creation has now reserved activation, even though its ID is still unknown.
+            this._notifySession('sessionStateChanged', 'controls');
+            return await operation;
         } finally {
             this._listChange = null;
             this._reservedSessionId = null;
+            this._notifySession('sessionStateChanged', 'controls');
         }
     }
 
@@ -664,30 +678,41 @@ class SessionManager extends EventEmitter {
         if (previousFailure || !saved) this._notifySession('saveStateChanged');
     }
 
-    async setActiveSession(id) {
+    async setActiveSession(id, origin) {
         if (!this.getSessionById(id)) return false;
         if (this.isReplacingSession()) throw new Error('Session replacement is in progress.');
         if (this._activation && id === this._activeId) {
             this.cancelPendingActivation();
             return false;
         }
-        const request = { id };
+        const request = { id, origin };
         this._activation = request;
-        return this._trackSessionOperation(this._activate(request));
+        const operation = this._trackSessionOperation(this._activate(request));
+        this._notifySession('sessionStateChanged', 'controls');
+        return operation;
     }
 
     async _activate(request) {
         const current = () => this._activation === request;
         try {
-            const loaded = await this._loadSolvesFor(request.id, current);
-            if (!current() || !loaded) return false;
+            const loaded = await this._loadSolvesFor(request.id, current, request.origin);
+            if (!current()) return false;
+            if (!loaded) {
+                this.cancelPendingActivation();
+                return false;
+            }
         } catch (error) {
             if (!current()) return false;
+            this.cancelPendingActivation();
             throw error;
-        } finally {
-            if (current()) this._activation = null;
         }
-        this._commitActiveSession(this.getSessionById(request.id));
+        this._activation = null;
+        try {
+            this._commitActiveSession(this.getSessionById(request.id));
+        } catch (error) {
+            this._notifySession('sessionStateChanged', 'controls');
+            throw error;
+        }
         return true;
     }
 
@@ -700,9 +725,10 @@ class SessionManager extends EventEmitter {
                 await db.addSession(this._serializeSession(session));
                 this._sessions.push(session);
                 if (this._activation === request) this._commitActiveSession(session, { durable: true });
+                else this._notifySession('sessionStateChanged', 'summaries');
                 return session;
             } finally {
-                if (this._activation === request) this._activation = null;
+                if (this._activation === request) this.cancelPendingActivation();
             }
         });
     }
@@ -725,10 +751,11 @@ class SessionManager extends EventEmitter {
         }
     }
 
-    renameSession(id, name) {
+    renameSession(id, name, origin) {
         return this._editSession(this.getSessionById(id), async session => {
-            if (!await this._persistSessionMetadata({ id, name })) return false;
+            if (!await this._persistSessionMetadata({ id, name }, origin)) return false;
             session.name = name;
+            this._notifySession('sessionStateChanged', 'summaries');
             this._notifySession('sessionUpdated', id);
             return true;
         });
@@ -789,7 +816,7 @@ class SessionManager extends EventEmitter {
         return { solveIds, expectedCount: solveCount, expectedRevision: source.storageRevision };
     }
 
-    deleteSession(id) {
+    deleteSession(id, origin) {
         return this._changeSessionList('delete', async () => {
             const deleted = this.getSessionById(id);
             if (!deleted) return false;
@@ -800,7 +827,7 @@ class SessionManager extends EventEmitter {
 
             // Never make removal durable while the next session could still fail to load.
             const successor = active ? this._sessions.find(session => session !== deleted) : null;
-            if (successor && !await this._loadSolvesFor(successor.id)) return false;
+            if (successor && !await this._loadSolvesFor(successor.id, undefined, origin)) return false;
             const initial = active && !successor ? this._newSession('Session 1', deleted.scrambleType, 0) : null;
             const removed = await this._enqueueSolvePersistence(() => db.deleteSession(id, {
                 expectedCount,
@@ -815,7 +842,7 @@ class SessionManager extends EventEmitter {
                 warningMessage: 'Could not persist session solve deletion:',
             });
             if (!removed) {
-                this.emit('sessionMissing', { id, name: deleted.name });
+                this.emit('sessionMissing', { id, name: deleted.name }, origin);
                 return false;
             }
 
@@ -824,6 +851,7 @@ class SessionManager extends EventEmitter {
             this._markSolveDataMutation({ affectsStats: active });
             try {
                 if (active) this._commitActiveSession(successor || initial, { durable: true });
+                else this._notifySession('sessionStateChanged', 'summaries');
             } finally {
                 this._notifySession('sessionDeleted', { id, solveIds });
             }
@@ -1493,6 +1521,7 @@ class SessionManager extends EventEmitter {
             invalidateSolveIndexes(sourceSession);
             if (shouldSyncTargetSolves) invalidateSolveIndexes(targetSession);
 
+            this._notifySession('sessionStateChanged', 'summaries');
             throw error;
         }
 
@@ -1607,6 +1636,7 @@ class SessionManager extends EventEmitter {
             session.solveCount = previousSolveCount;
             session.storageChunksCanonical = previousCanonical;
             invalidateSolveIndexes(session);
+            this._notifySession('sessionStateChanged', 'summaries');
             throw error;
         }
 
@@ -1808,6 +1838,7 @@ class SessionManager extends EventEmitter {
             invalidateSolveIndexes(sourceSession);
             if (shouldSyncTargetSolves) invalidateSolveIndexes(targetSession);
 
+            this._notifySession('sessionStateChanged', 'summaries');
             throw error;
         }
 

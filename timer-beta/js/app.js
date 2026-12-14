@@ -4,6 +4,7 @@ import { TYPE_PUZZLES, SUBSET_MENU_ORDER } from '../src/domain/scrambles.ts';
 import { timer, State as TimerState } from './timer.js';
 import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, retrySolveScramble, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getTrainerCaseSelection, setTrainerCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js';
 import { trainers as CASE_TRAINER_CONFIGS, SCRAMBLE_TYPE_TRAINERS } from '../src/domain/trainers.ts';
+import { createSessions } from '../src/features/sessions/sessions.ts';
 import { sessionManager } from './session.js';
 import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js';
 import { buildRollingBestFlags, buildRollingStatSeries, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js';
@@ -253,6 +254,8 @@ let scrambleCopyTimeout = null;
 
 // Search and selection state
 let isSearchActive = false;
+/** @type {import('../src/features/sessions/sessions.ts').Sessions} */
+let sessions;
 let searchFilters = { text: '', indexMin: '', indexMax: '', timeMin: '', timeMax: '' };
 let selectedSolveIds = new Set();
 let lastSelectedSolveIndex = -1;
@@ -530,10 +533,10 @@ function initSaveRecoveryNotice() {
     notice.append(message, retry, recover);
     document.body.appendChild(notice);
     let busy = false;
-    const hasFailure = (state = sessionManager.getSolveSaveState()) =>
+    const hasFailure = (state = sessions.snapshot().save) =>
         state.failedCount > 0 || state.activeIdSaveFailed || settings.hasSessionSettingsSaveFailure();
     const render = () => {
-        const state = sessionManager.getSolveSaveState();
+        const state = sessions.snapshot().save;
         notice.hidden = !hasFailure(state);
         recover.hidden = !state.missingSession || state.unsavedCount === 0;
         message.textContent = state.missingSession
@@ -542,7 +545,7 @@ function initSaveRecoveryNotice() {
                 ? 'The session was saved, but its selection was not. Keep this page open and retry saving.'
                 : 'Some changes could not be saved. Keep this page open and retry saving.';
         retry.disabled = busy;
-        recover.disabled = busy;
+        recover.disabled = busy || !sessions.snapshot().canRecover;
     };
     const run = async (action) => {
         if (busy) return;
@@ -559,22 +562,24 @@ function initSaveRecoveryNotice() {
     };
     retry.addEventListener('click', () => run(async () => {
         const results = await Promise.allSettled([
-            sessionManager.retryFailedSolvePersistence(),
+            sessions.retrySave(),
             settings.retryFailedSessionSettingsPersistence(),
         ]);
         const rejected = results.find((result) => result.status === 'rejected');
         if (rejected) throw rejected.reason;
     }));
-    recover.addEventListener('click', () => run(() =>
-        runSessionControl('recover solves', () => sessionManager.recoverUnsavedSolves())));
-    sessionManager.on('saveStateChanged', render);
+    recover.addEventListener('click', () => run(sessions.recover));
+    let previous;
+    sessions.subscribe(state => {
+        if (previous?.save !== state.save || previous?.canRecover !== state.canRecover) render();
+        previous = state;
+    });
     settings.on('saveStateChanged', render);
     window.addEventListener('beforeunload', (event) => {
         if (!hasFailure() && !sessionManager.hasPendingSessionOperations()) return;
         event.preventDefault();
         event.returnValue = '';
     });
-    render();
 }
 
 function dismissSessionNotice() {
@@ -593,7 +598,8 @@ function showSessionNotice(text) {
     const close = document.createElement('button');
     close.type = 'button';
     close.textContent = 'Dismiss';
-    close.addEventListener('click', dismissSessionNotice);
+    // Startup failures can precede feature initialization.
+    close.addEventListener('click', sessions?.dismissNotice ?? dismissSessionNotice);
     notice.append(message, close);
     document.body.appendChild(notice);
 }
@@ -603,15 +609,24 @@ function reportSessionRefreshFailure(error) {
     showSessionNotice('The session changed. Reload when saves finish to refresh the display.');
 }
 
-function initSessionNotices() {
+function initSessions() {
     sessionManager.on('sessionRefreshFailed', reportSessionRefreshFailure);
-    sessionManager.on('sessionMissing', () => {
-        if (sessionManager.getSolveSaveState().missingSession) return;
-        showSessionNotice('This session was deleted in another tab. Choose another session or reload this page to refresh your session list.');
-    });
-    sessionManager.on('sessionChanged', dismissSessionNotice);
-    sessionManager.on('saveStateChanged', () => {
-        if (sessionManager.getSolveSaveState().missingSession) dismissSessionNotice();
+    sessions = createSessions({
+        manager: sessionManager,
+        guard: () => {
+            if (_swUpdateReloadPending) return 'reload';
+            if (!canOpenSettingsPanel() || quickActionsState.manualDigits || battleManager.hasPendingSolveUpload()) return 'solve';
+            return null;
+        },
+        searchActive: () => isSearchActive,
+        promptName: (name, limit) => customPrompt('', name, limit, 'Session name', 'Enter session name...'),
+        confirmDelete: () => customConfirm('Delete this session and all its solves?'),
+        notice: (message, error) => {
+            if (error) console.warn(message, error);
+            if (message) showSessionNotice(message);
+            else dismissSessionNotice();
+        },
+        viewFailed: reportSessionRefreshFailure,
     });
 }
 
@@ -781,6 +796,7 @@ function showBuildPanel() {
 
 window.addEventListener('pagehide', (event) => {
     if (event.persisted) return;
+    sessions?.dispose();
     updates.dispose();
     void buildPanel?.then(dispose => dispose?.());
 });
@@ -2870,7 +2886,6 @@ async function finalizeDeferredBattleSolveUiRefresh() {
     syncStatsCacheWithFilteredSolves();
     const currentStats = statsCache.getStats();
     maybeShowNewBestAlert(previousStats, currentStats);
-    refreshSessionList();
     refreshUI();
     await loadNewScramble();
 }
@@ -4057,7 +4072,7 @@ function setManualTimeDigits(nextDigits) {
         updateManualTimeEntryUI();
         return;
     }
-    if (nextDigits) cancelSelectionForSolve();
+    if (nextDigits) sessions.cancelSelection();
     quickActionsState.manualDigits = sanitizeManualDigits(nextDigits);
     updateManualTimeEntryUI();
 }
@@ -4633,7 +4648,7 @@ function openManualTimeEntry({ initialDigits = '', focusStrategy = 'deferred' } 
 
     quickActionsState.manualEntryActive = true;
     quickActionsState.manualEntryHistoryManaged = shouldManageHistory;
-    if (initialDigits) cancelSelectionForSolve();
+    if (initialDigits) sessions.cancelSelection();
     quickActionsState.manualDigits = sanitizeManualDigits(initialDigits || quickActionsState.manualDigits);
     manualEntryEl.hidden = false;
     document.body.classList.add('manual-time-entry-active');
@@ -6479,8 +6494,8 @@ async function init() {
     }
     initModal();
     setModalRetryHandler(retrySolveFromDetail);
+    initSessions();
     initSaveRecoveryNotice();
-    initSessionNotices();
     _dailyStreakModalInitOptions = {
         requestHistoryState: pushHistoryState,
         dismissHistoryState: backToDismiss,
@@ -6532,7 +6547,6 @@ async function init() {
 
     sessionManager.on('solveAdded', (solve) => {
         dailyStreakStore.upsertSolve(solve);
-        refreshSessionList();
         if (!_skipSolveAddedRefresh) refreshUI();
     });
     sessionManager.on('solvesRecovered', (solves) => {
@@ -6559,7 +6573,6 @@ async function init() {
         dailyStreakStore.deleteSolve(solveIdOrIds);
         battleManager.handleLocalSolveDeleted(solveIdOrIds);
         if (window._isBulkAction) return;
-        refreshSessionList();
         rebuildStatsCache();
         refreshUI();
     });
@@ -6567,7 +6580,6 @@ async function init() {
         const movedSolves = Array.isArray(solves) ? solves : (solve ? [solve] : []);
         dailyStreakStore.updateMovedSolves(movedSolves);
         if (window._isBulkAction) return;
-        refreshSessionList();
         rebuildStatsCache();
         refreshUI();
     });
@@ -6577,8 +6589,6 @@ async function init() {
             dailyStreakStore.deleteSolve(solveIds);
             battleManager.handleLocalSolveDeleted(solveIds);
         }
-        // Active deletion already refreshed the table and stats via sessionChanged.
-        refreshSessionList();
     });
     ensureAutoExportSolveSequenceFloor();
     syncMultiPhaseBodyClass();
@@ -6667,7 +6677,7 @@ async function init() {
 
     // Init UI
     initCustomSelectMenus();
-    refreshSessionList();
+    initSessionControls();
     rebuildStatsCache();
     refreshHardwareInputStatus();
     refreshUI();
@@ -6678,7 +6688,6 @@ async function init() {
     initInspectionSpeechUnlockPrompt();
     initInspectionCancelControl();
     initShortcutsOverlay();
-    initSessionControls();
     initFilterControls();
     initSearchMenu();
     initCollapsiblePanels();
@@ -7639,7 +7648,7 @@ function syncCustomSelectOverflowState() {
     getEl('stats-panel')?.classList.toggle('custom-select-open', hasOpenCustomSelect);
 }
 
-function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, ariaLabel }) {
+function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, ariaLabel, onChoose }) {
     const selectEl = getEl(selectId);
     const menuEl = getEl(menuId);
     const buttonEl = getEl(buttonId);
@@ -7701,17 +7710,19 @@ function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, aria
         const nextValue = optionButton.dataset.value || '';
         closeCustomSelectMenus();
 
-        if (selectEl.value !== nextValue || (selectId.endsWith('session-select') && sessionManager.hasPendingActivation())) {
+        if (selectEl.value !== nextValue || onChoose) {
             selectEl.value = nextValue;
             selectEl.dispatchEvent(new Event('change', { bubbles: true }));
         } else {
             sync();
         }
 
+        // A controlled selection may keep the clicked option in the closed menu.
+        optionButton.blur();
         buttonEl.blur();
     });
 
-    selectEl.addEventListener('change', sync);
+    selectEl.addEventListener('change', onChoose ? () => onChoose(selectEl) : sync);
     customSelectControllers.set(selectId, { sync });
     sync();
 }
@@ -7723,6 +7734,7 @@ function initCustomSelectMenus() {
         buttonId: 'btn-mobile-session-select',
         dropdownId: 'mobile-session-select-dropdown',
         ariaLabel: 'Session',
+        onChoose: chooseSession,
     });
 
     registerCustomSelectMenu({
@@ -7731,6 +7743,7 @@ function initCustomSelectMenus() {
         buttonId: 'btn-session-select',
         dropdownId: 'session-select-dropdown',
         ariaLabel: 'Session',
+        onChoose: chooseSession,
     });
 
     registerCustomSelectMenu({
@@ -9361,22 +9374,6 @@ function getAltScrambleTypeShortcut(event) {
     return ALT_SCRAMBLE_TYPE_SHORTCUTS.get(event.code) || null;
 }
 
-async function switchActiveSessionByOffset(offset) {
-    if (!Number.isFinite(offset) || offset === 0) return false;
-
-    const sessions = sessionManager.getSessions();
-    if (sessions.length <= 1) return false;
-
-    const requestedId = sessionManager.getRequestedSessionId();
-    const currentIndex = sessions.findIndex((session) => session.id === requestedId);
-    if (currentIndex === -1) return false;
-
-    const nextIndex = (currentIndex + offset + sessions.length) % sessions.length;
-    if (nextIndex === currentIndex) return false;
-
-    return selectSession(sessions[nextIndex].id);
-}
-
 // ──── Keyboard Shortcuts ────
 function initKeyboardShortcuts() {
     document.addEventListener('keydown', (e) => {
@@ -9533,7 +9530,7 @@ function initKeyboardShortcuts() {
             closeScrambleTypeMenus();
 
             if (altSessionShortcutOffset) {
-                void switchActiveSessionByOffset(altSessionShortcutOffset);
+                void sessions.navigate(altSessionShortcutOffset);
                 return;
             }
 
@@ -10240,7 +10237,7 @@ function onInspectionAlert(seconds) {
 }
 
 function onTimerStateChange(state) {
-    if (state !== 'idle' && state !== 'stopped') cancelSelectionForSolve();
+    if (state !== 'idle' && state !== 'stopped') sessions.cancelSelection();
     syncInspectionSpeechUnlockPromptVisibility();
     syncInspectionCancelControl(state);
     syncServiceWorkerUpdateToastState();
@@ -10662,7 +10659,6 @@ function refreshUI() {
         });
     }
     updateTimerInfo(stats, solves);
-    refreshSessionList();
 
     // Sync timer display with last solve if not running
     const state = timer.getState();
@@ -13743,85 +13739,50 @@ function renderSolvesTable(solves, stats) {
 }
 
 // ──── Session Controls ────
-function cancelSelectionForSolve() {
-    if (!sessionManager.hasPendingActivation()) return;
-    sessionManager.cancelPendingActivation();
-    syncSessionActionButtons();
-}
-
-function syncSessionActionButtons() {
-    const replacing = sessionManager.isReplacingSession();
-    const changingList = sessionManager.isChangingSessionList();
-    getEl('btn-new-session').disabled = changingList;
-    getEl('btn-rename-session').disabled = replacing;
-    getEl('btn-delete-session').disabled = isSearchActive || changingList;
-    for (const select of getSessionSelects()) {
-        const button = getEl(`btn-${select.id}`);
-        select.disabled = replacing;
-        button.disabled = replacing;
-        button.setAttribute('aria-busy', String(sessionManager.hasPendingActivation()));
-    }
-}
-
-async function runSessionControl(action, operation) {
-    if (_swUpdateReloadPending || sessionManager.isReplacingSession()) return false;
-    if (!canOpenSettingsPanel() || quickActionsState.manualDigits || battleManager.hasPendingSolveUpload()) {
-        showSessionNotice('Finish the current solve or clear the entered time before changing sessions.');
-        return false;
-    }
-    dismissSessionNotice();
-    try {
-        const pending = operation();
-        syncSessionActionButtons();
-        return await pending;
-    } catch (error) {
-        console.warn(`Could not ${action}:`, error);
-        showSessionNotice(error?.code === 'SESSION_CHANGED'
-            ? 'Sessions changed in another tab. Reload when saves finish and review before deleting.'
-            : `Could not ${action}. Check browser storage and try again.`);
-        return false;
-    } finally {
-        syncSessionActionButtons();
-    }
-}
-
-function selectSession(id) {
-    return runSessionControl('switch sessions', () => sessionManager.setActiveSession(id));
+function chooseSession(select) {
+    const requested = select.value;
+    select.value = sessions.snapshot().activeId;
+    void sessions.select(requested);
 }
 
 function initSessionControls() {
-    getSessionSelects().forEach((select) => {
-        select.onchange = () => {
-            const requested = select.value;
-            // Keep both labels on the solve destination until sessionChanged.
-            select.value = sessionManager.getActiveSessionId();
+    const selects = getSessionSelects();
+    const create = getEl('btn-new-session');
+    const rename = getEl('btn-rename-session');
+    const remove = getEl('btn-delete-session');
+    create.onclick = () => sessions.create();
+    rename.onclick = () => sessions.rename();
+    remove.onclick = () => sessions.remove();
+
+    let previous;
+    sessions.subscribe(state => {
+        create.disabled = !state.canCreate;
+        rename.disabled = !state.canRename;
+        remove.disabled = !state.canDelete;
+        const changed = previous?.sessions !== state.sessions || previous.activeId !== state.activeId;
+        for (const select of selects) {
+            select.disabled = !state.canSelect;
+            const button = getEl(`btn-${select.id}`);
+            button.disabled = !state.canSelect;
+            button.setAttribute('aria-busy', String(state.activationPending));
+            if (!changed) continue;
+            select.replaceChildren(sessionOptions(state.sessions));
+            select.value = state.activeId;
             syncCustomSelectMenu(select.id);
-            return selectSession(requested);
-        };
+        }
+        previous = state;
     });
+}
 
-    getEl('btn-new-session').onclick = async () => {
-        const created = await runSessionControl('create the session', () => sessionManager.createSession());
-        if (created && created !== sessionManager.getActiveSession()) refreshSessionList();
-    };
-
-    getEl('btn-rename-session').onclick = async () => {
-        const session = sessionManager.getActiveSession();
-        const name = await customPrompt('', session.name, 50, 'Session name', 'Enter session name...');
-        if (!name?.trim() || session !== sessionManager.getActiveSession()) return;
-        const renamed = await runSessionControl('rename the session', () => sessionManager.renameSession(session.id, name.trim()));
-        if (renamed) refreshSessionList();
-    };
-
-    getEl('btn-delete-session').onclick = async () => {
-        if (isSearchActive) return;
-        const session = sessionManager.getActiveSession();
-        if (!await customConfirm('Delete this session and all its solves?')) return;
-        if (isSearchActive || session !== sessionManager.getActiveSession()) return;
-        await runSessionControl('delete the session', () => sessionManager.deleteSession(session.id));
-    };
-
-    syncSessionActionButtons();
+function sessionOptions(rows) {
+    const options = document.createDocumentFragment();
+    for (const session of rows) {
+        const option = document.createElement('option');
+        option.value = session.id;
+        option.textContent = `${session.name} (${session.solveCount})`;
+        options.appendChild(option);
+    }
+    return options;
 }
 
 function initBattleControls() {
@@ -14441,23 +14402,6 @@ function initChangelogControls() {
     syncChangelogUnreadUI();
 }
 
-function refreshSessionList() {
-    const sessions = sessionManager.getSessions();
-    const activeId = sessionManager.getActiveSessionId();
-    const optionsMarkup = sessions.map(s =>
-        `<option value="${s.id}" ${s.id === activeId ? 'selected' : ''}>${s.name} (${s.solveCount})</option>`
-    ).join('');
-
-    getSessionSelects().forEach((select) => {
-        select.innerHTML = optionsMarkup;
-        select.value = activeId;
-    });
-
-    syncCustomSelectMenu('session-select');
-    syncCustomSelectMenu('mobile-session-select');
-    syncSearchBulkMoveOptions();
-}
-
 function onSessionChanged() {
     const requestId = ++sessionPuzzleRequestId;
     _pendingSolvesTableViewportReset = true;
@@ -14572,8 +14516,6 @@ function syncSearchMenuVisibility({ focusInput = false } = {}) {
     const sessionInfoEl = document.getElementById('session-info');
     if (!summaryEl || !searchMenuEl || !sessionInfoEl) return;
 
-    syncSessionActionButtons();
-
     if (isSearchActive) {
         summaryEl.hidden = true;
         summaryEl.style.display = 'none';
@@ -14581,7 +14523,6 @@ function syncSearchMenuVisibility({ focusInput = false } = {}) {
         sessionInfoEl.style.display = 'none';
         searchMenuEl.hidden = false;
         searchMenuEl.style.display = 'flex';
-        syncSearchBulkMoveOptions();
         updateBulkActionProgressUI();
         updateSearchBulkActionUI();
         if (focusInput) {
@@ -14687,6 +14628,7 @@ function toggleSearchMenu(forceActive) {
     }
 
     isSearchActive = nextActive;
+    sessions.refreshAvailability();
 
     if (!isSearchActive) {
         clearSelectedSolveState();
@@ -14706,8 +14648,7 @@ function updateSearchBulkActionUI() {
     const selectAllBtn = document.getElementById('btn-search-select-all');
     const clearFiltersBtn = document.getElementById('btn-search-clear-filters');
     const matchCount = Array.isArray(_tableSortedIndices) ? _tableSortedIndices.length : 0;
-    const activeSessionId = sessionManager.getActiveSessionId();
-    const hasMoveTargets = sessionManager.getSessions().some((session) => session.id !== activeSessionId);
+    const hasMoveTargets = sessions.snapshot().sessions.length > 1;
     const bulkActionActive = bulkActionProgressState.active;
 
     if (countEl) {
@@ -14721,7 +14662,6 @@ function updateSearchBulkActionUI() {
     const hasSelection = selectedSolveIds.size > 0;
     if (moveSelect instanceof HTMLSelectElement) {
         moveSelect.disabled = bulkActionActive || !hasSelection || !hasMoveTargets;
-        syncCustomSelectMenu('search-bulk-move-select');
     }
     if (moveBtn) moveBtn.disabled = bulkActionActive || !hasSelection || !hasMoveTargets;
     if (deleteBtn) deleteBtn.disabled = bulkActionActive || !hasSelection;
@@ -14729,23 +14669,18 @@ function updateSearchBulkActionUI() {
     if (clearFiltersBtn) clearFiltersBtn.disabled = bulkActionActive;
 }
 
-function syncSearchBulkMoveOptions() {
+function syncSearchBulkMoveOptions({ sessions, activeId }) {
     const moveSelect = document.getElementById('search-bulk-move-select');
     if (!(moveSelect instanceof HTMLSelectElement)) return;
 
-    const activeId = sessionManager.getActiveSessionId();
-    const sessions = sessionManager.getSessions().filter((session) => session.id !== activeId);
+    const destinations = sessions.filter(session => session.id !== activeId);
     const previousValue = moveSelect.value;
-
-    moveSelect.innerHTML = '<option value="" hidden disabled>Move to...</option>';
-    sessions.forEach((session) => {
-        const opt = document.createElement('option');
-        opt.value = session.id;
-        opt.textContent = `${session.name} (${session.solveCount})`;
-        moveSelect.appendChild(opt);
-    });
-
-    moveSelect.value = sessions.some((session) => session.id === previousValue) ? previousValue : '';
+    const prompt = new Option('Move to...', '');
+    prompt.hidden = true;
+    prompt.disabled = true;
+    moveSelect.replaceChildren(prompt, sessionOptions(destinations));
+    moveSelect.value = destinations.some(session => session.id === previousValue) ? previousValue : '';
+    updateSearchBulkActionUI();
     syncCustomSelectMenu('search-bulk-move-select');
 }
 
@@ -14844,6 +14779,14 @@ async function deleteSelectedSolves() {
 }
 
 function initSearchMenu() {
+    let previous;
+    sessions.subscribe(state => {
+        if (previous?.sessions !== state.sessions || previous.activeId !== state.activeId) {
+            syncSearchBulkMoveOptions(state);
+        }
+        previous = state;
+    });
+
     const searchInput = document.getElementById('stats-search-input');
     const indexMin = document.getElementById('search-filter-index-min');
     const indexMax = document.getElementById('search-filter-index-max');
@@ -14929,8 +14872,6 @@ function initSearchMenu() {
     const moveSelect = document.getElementById('search-bulk-move-select');
 
     if (moveSelect) {
-        syncSearchBulkMoveOptions();
-
         moveSelect.onchange = async () => {
             const targetSessionId = moveSelect.value;
             if (bulkActionProgressState.active || !targetSessionId || selectedSolveIds.size === 0) return;
@@ -14938,7 +14879,7 @@ function initSearchMenu() {
             syncCustomSelectMenu('search-bulk-move-select');
 
             const solveIds = Array.from(selectedSolveIds);
-            const targetSessionName = sessionManager.getSessions().find((session) => session.id === targetSessionId)?.name || '';
+            const targetSessionName = sessions.snapshot().sessions.find((session) => session.id === targetSessionId)?.name || '';
             let progressShown = false;
             let latestSnapshot = {
                 visible: true,
@@ -15021,7 +14962,6 @@ function initSearchMenu() {
             selectionAnchorSolveIndex = -1;
             selectionAnchorSolveId = null;
             activeRangeSelectedSolveIds.clear();
-            syncSearchBulkMoveOptions();
             updateSearchBulkActionUI();
             rebuildStatsCache();
             refreshUI();
