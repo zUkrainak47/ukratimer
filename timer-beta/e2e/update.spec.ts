@@ -5,7 +5,7 @@ import { extname, join, resolve, sep } from 'node:path';
 import { once } from 'node:events';
 import { build } from 'vite';
 import type { Page } from '@playwright/test';
-import { test as base, expect, ready, start, stop, configure } from './flows.ts';
+import { test as base, expect, ready, start, stop, configure, selectedSessionId } from './flows.ts';
 
 type Fault = { path: RegExp; status?: number; type: string; body?: string; vary?: string };
 type Site = {
@@ -263,7 +263,7 @@ test('bad updates never reach the toast or Cache Storage and the same release ca
   await ready(page);
   await start(page);
   await stop(page);
-  const session = await page.locator('#session-select').inputValue();
+  const session = await selectedSessionId(page);
   const original = await page.evaluate(() => caches.keys());
   site.root = resolve('dist');
   for (const [name, fault] of Object.entries(faults)) {
@@ -311,7 +311,7 @@ test('bad updates never reach the toast or Cache Storage and the same release ca
   await page.locator('.sw-update-toast-reload').click();
   await expect(page).toHaveTitle('UkraTimer');
   await ready(page);
-  await expect(page.locator('#session-select')).toHaveValue(session);
+  expect(await selectedSessionId(page)).toBe(session);
   await expect(page.locator('#solve-count')).toContainText('1/1');
   await configure(page);
   await expect(page.locator('.trainer-case-input').last()).toBeChecked();
@@ -604,7 +604,7 @@ test('manual discovery rejects damaged assets, retries and preserves the session
   await ready(page);
   await start(page);
   await stop(page);
-  const session = await page.locator('#session-select').inputValue();
+  const session = await selectedSessionId(page);
   const { panel, check, reload } = await openBuild(page);
   site.root = resolve('dist');
   site.fault = faults['worker HTML'];
@@ -622,7 +622,7 @@ test('manual discovery rejects damaged assets, retries and preserves the session
   await expect(page).toHaveTitle('UkraTimer');
   await ready(page);
   expect(await marker(page)).not.toBe(old);
-  await expect(page.locator('#session-select')).toHaveValue(session);
+  expect(await selectedSessionId(page)).toBe(session);
   await expect(page.locator('#solve-count')).toContainText('1/1');
 });
 

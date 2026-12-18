@@ -58,22 +58,24 @@ function fixture() {
   let state = 'idle';
   const pending = Promise.withResolvers<void>();
   const dispose = vi.fn();
+  const leave = vi.fn(async () => {});
   const render = vi.fn((_target: HTMLElement, props: DialogProps) => ({
     back: () => props.close(true),
-    leave: async () => {},
+    leave,
     dispose,
   }));
   const ports: Ports = {
     sessions: { activeId: () => '', session: async () => null, all: async () => [] },
     history: { push: vi.fn(), adopt: () => false, dismiss: vi.fn() },
     canOpen: () => state === 'idle' || state === 'stopped',
+    captureInteraction: () => () => true,
     selection: (id) => trainers[id].defaults,
     activeType: () => '333',
     saveSelection: vi.fn(),
     switchType: vi.fn(),
     reload: vi.fn(),
     confirmDiscard: async () => true,
-    showSolve: vi.fn(),
+    showSolve: vi.fn(() => false),
   };
   const dialog = createTrainerDialog({} as HTMLElement, ports, async () => {
     await pending.promise;
@@ -82,6 +84,7 @@ function fixture() {
   return {
     dialog,
     render,
+    leave,
     dispose,
     finish(next: string) {
       state = next;
@@ -121,6 +124,22 @@ const row = (caseId: string, time = 1000, trainerId: TrainerId = 'zbll') => ({
   id: caseId,
   sessionId: 'a',
   trainerCase: { trainerId, caseId },
+});
+it('keeps the mounted trainer and its history marker when the solve modal declines', async () => {
+  const f = fixture();
+  const open = f.dialog.open('pll', null);
+  f.finish('idle');
+  await open;
+  const props = f.render.mock.calls[0][1];
+  const solve = row('ua', 1000, 'pll');
+  props.navigate(solve, 0, solve, 'Ua');
+  expect(props.ports.showSolve).toHaveBeenCalledOnce();
+  expect(f.leave).not.toHaveBeenCalled();
+  expect(f.dispose).not.toHaveBeenCalled();
+  expect(f.dialog.isOpen()).toBe(true);
+  expect(props.ports.history.push).toHaveBeenCalledOnce();
+  expect(props.ports.history.dismiss).not.toHaveBeenCalled();
+  f.dialog.dispose();
 });
 it('counts only visible solves when the family changes during loading', async () => {
   const cases = await loadCatalogue('zbll');

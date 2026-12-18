@@ -34,3 +34,13 @@ export async function stop(page: Page) {
   await expect(page.locator('#solve-count')).toContainText('1/1');
   await ready(page);
 }
+
+export async function selectedSessionId(page: Page) {
+  const selected = '[role=option][aria-selected=true].active';
+  const desktop = page.locator('#session-select-dropdown ' + selected);
+  const mobile = page.locator('#mobile-session-select-dropdown ' + selected);
+  await expect(desktop).toHaveAttribute('data-value', /\S/);
+  const id = (await desktop.getAttribute('data-value'))!;
+  await expect(mobile).toHaveAttribute('data-value', id);
+  return id;
+}

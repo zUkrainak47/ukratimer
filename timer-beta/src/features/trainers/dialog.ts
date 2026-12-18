@@ -15,13 +15,14 @@ export interface Ports {
   sessions: Sessions;
   history: { push(): void; adopt(): boolean; dismiss(): void };
   canOpen(): boolean;
+  captureInteraction(): () => boolean;
   selection(id: TrainerId): TrainerSelection;
   activeType(): string;
   saveSelection(id: TrainerId, selection: TrainerSelection): void;
   switchType(type: TrainerDefinition['scrambleType']): Promise<boolean>;
   reload(type: string): Promise<void>;
   confirmDiscard(): Promise<boolean>;
-  showSolve(solve: unknown, index: number, label: string, back: () => void): void;
+  showSolve(solve: unknown, index: number, label: string, back: () => void): boolean;
 }
 export interface DialogProps {
   id: TrainerId;
@@ -115,11 +116,12 @@ export function createTrainerDialog(
         },
         navigate(row, index, original, label) {
           if (request !== revision) return;
-          void leave();
-          const backRevision = revision;
-          ports.showSolve(original, index, label, () => {
+          const opened = ports.showSolve(original, index, label, () => {
             if (backRevision === revision) void open(id, focus, 'stats', row.trainerCase?.caseId);
           });
+          if (!opened) return;
+          void leave();
+          const backRevision = revision;
         },
       });
     } catch (error) {

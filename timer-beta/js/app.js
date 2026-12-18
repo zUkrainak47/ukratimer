@@ -1,9 +1,12 @@
+import { allowsAppInteraction, createInteractionPolicy } from '../src/app/interactions.ts';
 import { browserUpdates } from '../src/app/updates.ts';
 import { createTrainerDialog } from '../src/features/trainers/dialog.ts';
 import { TYPE_PUZZLES, SUBSET_MENU_ORDER } from '../src/domain/scrambles.ts';
 import { timer, State as TimerState } from './timer.js';
-import { SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, retrySolveScramble, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getTrainerCaseSelection, setTrainerCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js';
+import { cancelPendingScramble, SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, retrySolveScramble, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getTrainerCaseSelection, setTrainerCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js';
 import { trainers as CASE_TRAINER_CONFIGS, SCRAMBLE_TYPE_TRAINERS } from '../src/domain/trainers.ts';
+import { mountSessionControls } from '../src/features/sessions/mount.ts';
+import { createSessions } from '../src/features/sessions/sessions.ts';
 import { sessionManager } from './session.js';
 import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js';
 import { buildRollingBestFlags, buildRollingStatSeries, buildRollingStatValues, getAverageTrimCount, parseGraphStatType, parseRollingStatType, rollingStatAt, StatsCache } from './stats.js';
@@ -18,6 +21,8 @@ import { isHardwareTimeEntryMode, isTypingTimeEntryMode, normalizeTimeEntryMode,
 import { battleManager } from './battle.js';
 import { CHANGELOG_ENTRIES, LATEST_CHANGELOG_ENTRY_ID } from './changelog.js';
 
+const interactions = createInteractionPolicy(() => timer.getState());
+const canUseAppControls = interactions.allowed;
 const IMPORT_MODE_REWRITE = 'rewrite';
 const IMPORT_MODE_MERGE = 'merge';
 const BluetoothTimerState = Object.freeze({
@@ -234,9 +239,10 @@ function refreshDailyStreakModal() {
 }
 
 function showDailyStreakModal(options = undefined) {
+    const current = interactions.capture();
     void ensureDailyStreakModalModule()
         .then((mod) => {
-            if (!canOpenSettingsPanel()) return;
+            if (!current()) return;
             mod.showDailyStreakModal(options);
         })
         .catch((error) => {
@@ -246,6 +252,7 @@ function showDailyStreakModal(options = undefined) {
 
 let currentScramble = '';
 let scrambleUiRequestId = 0;
+let pendingScrambleRequest = null;
 let sessionPuzzleRequestId = 0;
 let currentSortCol = null;
 let currentSortDir = null; // 'asc' or 'desc'
@@ -253,6 +260,9 @@ let scrambleCopyTimeout = null;
 
 // Search and selection state
 let isSearchActive = false;
+/** @type {import('../src/features/sessions/sessions.ts').Sessions} */
+let sessions;
+let disposeSessionControls;
 let searchFilters = { text: '', indexMin: '', indexMax: '', timeMin: '', timeMax: '' };
 let selectedSolveIds = new Set();
 let lastSelectedSolveIndex = -1;
@@ -530,10 +540,10 @@ function initSaveRecoveryNotice() {
     notice.append(message, retry, recover);
     document.body.appendChild(notice);
     let busy = false;
-    const hasFailure = (state = sessionManager.getSolveSaveState()) =>
+    const hasFailure = (state = sessions.snapshot().save) =>
         state.failedCount > 0 || state.activeIdSaveFailed || settings.hasSessionSettingsSaveFailure();
     const render = () => {
-        const state = sessionManager.getSolveSaveState();
+        const state = sessions.snapshot().save;
         notice.hidden = !hasFailure(state);
         recover.hidden = !state.missingSession || state.unsavedCount === 0;
         message.textContent = state.missingSession
@@ -542,7 +552,7 @@ function initSaveRecoveryNotice() {
                 ? 'The session was saved, but its selection was not. Keep this page open and retry saving.'
                 : 'Some changes could not be saved. Keep this page open and retry saving.';
         retry.disabled = busy;
-        recover.disabled = busy;
+        recover.disabled = busy || !sessions.snapshot().canRecover;
     };
     const run = async (action) => {
         if (busy) return;
@@ -559,22 +569,24 @@ function initSaveRecoveryNotice() {
     };
     retry.addEventListener('click', () => run(async () => {
         const results = await Promise.allSettled([
-            sessionManager.retryFailedSolvePersistence(),
+            sessions.retrySave(),
             settings.retryFailedSessionSettingsPersistence(),
         ]);
         const rejected = results.find((result) => result.status === 'rejected');
         if (rejected) throw rejected.reason;
     }));
-    recover.addEventListener('click', () => run(() =>
-        runSessionControl('recover solves', () => sessionManager.recoverUnsavedSolves())));
-    sessionManager.on('saveStateChanged', render);
+    recover.addEventListener('click', () => run(sessions.recover));
+    let previous;
+    sessions.subscribe(state => {
+        if (previous?.save !== state.save || previous?.canRecover !== state.canRecover) render();
+        previous = state;
+    });
     settings.on('saveStateChanged', render);
     window.addEventListener('beforeunload', (event) => {
         if (!hasFailure() && !sessionManager.hasPendingSessionOperations()) return;
         event.preventDefault();
         event.returnValue = '';
     });
-    render();
 }
 
 function dismissSessionNotice() {
@@ -593,7 +605,8 @@ function showSessionNotice(text) {
     const close = document.createElement('button');
     close.type = 'button';
     close.textContent = 'Dismiss';
-    close.addEventListener('click', dismissSessionNotice);
+    // Startup failures can precede feature initialization.
+    close.addEventListener('click', sessions?.dismissNotice ?? dismissSessionNotice);
     notice.append(message, close);
     document.body.appendChild(notice);
 }
@@ -603,15 +616,24 @@ function reportSessionRefreshFailure(error) {
     showSessionNotice('The session changed. Reload when saves finish to refresh the display.');
 }
 
-function initSessionNotices() {
+function initSessions() {
     sessionManager.on('sessionRefreshFailed', reportSessionRefreshFailure);
-    sessionManager.on('sessionMissing', () => {
-        if (sessionManager.getSolveSaveState().missingSession) return;
-        showSessionNotice('This session was deleted in another tab. Choose another session or reload this page to refresh your session list.');
-    });
-    sessionManager.on('sessionChanged', dismissSessionNotice);
-    sessionManager.on('saveStateChanged', () => {
-        if (sessionManager.getSolveSaveState().missingSession) dismissSessionNotice();
+    sessions = createSessions({
+        manager: sessionManager,
+        guard: () => {
+            if (_swUpdateReloadPending) return 'reload';
+            if (!canUseAppControls() || quickActionsState.manualDigits || battleManager.hasPendingSolveUpload()) return 'solve';
+            return null;
+        },
+        searchActive: () => isSearchActive,
+        promptName: (name, limit) => customPrompt('', name, limit, 'Session name', 'Enter session name...'),
+        confirmDelete: () => customConfirm('Delete this session and all its solves?'),
+        notice: (message, error) => {
+            if (error) console.warn(message, error);
+            if (message) showSessionNotice(message);
+            else dismissSessionNotice();
+        },
+        viewFailed: reportSessionRefreshFailure,
     });
 }
 
@@ -621,7 +643,7 @@ let _swUpdateReloadPending = false;
 function syncServiceWorkerUpdateToastState() {
     const toast = document.getElementById('sw-update-toast');
     if (!toast) return;
-    const timerActive = !canOpenSettingsPanel();
+    const timerActive = !canUseAppControls();
     toast.classList.toggle('timer-active', timerActive);
     const reloadBtn = toast.querySelector('.sw-update-toast-reload');
     if (reloadBtn) reloadBtn.disabled = _swUpdateReloadPending || timerActive;
@@ -644,7 +666,7 @@ function syncServiceWorkerUpdateToastPlacement() {
 }
 
 async function reloadForUpdate(registration, targetWorker) {
-    if (_swUpdateReloadPending || !canOpenSettingsPanel()) return false;
+    if (_swUpdateReloadPending || !canUseAppControls()) return false;
     const toast = document.getElementById('sw-update-toast');
     const reloadBtn = toast?.querySelector('.sw-update-toast-reload');
     const label = toast?.querySelector('.sw-update-toast-label');
@@ -658,7 +680,7 @@ async function reloadForUpdate(registration, targetWorker) {
 
     try {
         await waitForPendingSaves();
-        if (!canOpenSettingsPanel()) throw new Error('The timer is active. Try reloading after the solve.');
+        if (!canUseAppControls()) throw new Error('The timer is active. Try reloading after the solve.');
         if (reloadBtn) reloadBtn.textContent = 'Reloading...';
 
         const waitingWorker = registration?.waiting;
@@ -689,13 +711,13 @@ async function reloadForUpdate(registration, targetWorker) {
 
         // Changes can also be queued while the new worker is activating.
         await waitForPendingSaves();
-        if (!canOpenSettingsPanel()) throw new Error('The timer is active. Try reloading after the solve.');
+        if (!canUseAppControls()) throw new Error('The timer is active. Try reloading after the solve.');
         window.location.reload();
         return true;
     } catch (error) {
         _swUpdateReloadPending = false;
         console.warn('Unable to finish saving before update reload:', error);
-        if (label) label.textContent = canOpenSettingsPanel()
+        if (label) label.textContent = canUseAppControls()
             ? 'Reload failed. Check unsaved changes and retry.'
             : 'Finish or cancel the current solve before reloading.';
         if (reloadBtn) reloadBtn.textContent = 'Reload';
@@ -781,6 +803,8 @@ function showBuildPanel() {
 
 window.addEventListener('pagehide', (event) => {
     if (event.persisted) return;
+    disposeSessionControls?.();
+    sessions?.dispose();
     updates.dispose();
     void buildPanel?.then(dispose => dispose?.());
 });
@@ -2396,7 +2420,7 @@ function buildScrambleGeneratorDownloadFilename(type, count) {
 
 function openScrambleGeneratorOverlay({ isSwitching = false } = {}) {
     if (!scrambleGeneratorOverlayEl) return false;
-    if (!scrambleGeneratorOverlayEl.classList.contains('active') && !canOpenSettingsPanel()) return false;
+    if (!scrambleGeneratorOverlayEl.classList.contains('active') && !canUseAppControls()) return false;
 
     if (!isSwitching) pushHistoryState();
     scrambleGeneratorOverlayEl.classList.add('active');
@@ -2563,7 +2587,7 @@ function isChangelogOpen() {
 
 function openChangelogOverlay({ isSwitching = false } = {}) {
     if (!changelogOverlayEl) return false;
-    if (!changelogOverlayEl.classList.contains('active') && !canOpenSettingsPanel()) return false;
+    if (!changelogOverlayEl.classList.contains('active') && !canUseAppControls()) return false;
 
     if (!isSwitching) pushHistoryState();
     renderChangelogEntries();
@@ -2678,6 +2702,7 @@ function restoreGraphOverlayContent() {
 }
 
 function openGraphOverlay({ persistWithoutBattleAction = false } = {}) {
+    if (!canUseAppControls()) return;
     const graphPanel = getEl('graph-panel');
     const graphBody = getEl('graph-body');
     const graphCanvasContainer = getEl('graph-canvas-container');
@@ -2870,7 +2895,6 @@ async function finalizeDeferredBattleSolveUiRefresh() {
     syncStatsCacheWithFilteredSolves();
     const currentStats = statsCache.getStats();
     maybeShowNewBestAlert(previousStats, currentStats);
-    refreshSessionList();
     refreshUI();
     await loadNewScramble();
 }
@@ -3385,6 +3409,7 @@ function renderBattleUi(state = battleManager.getState()) {
 }
 
 function beginBattleMode(initialType = getSelectedScrambleType()) {
+    discardPendingScramble();
     if (!isBattleEnvironmentActive) {
         battleRestoreScrambleType = getSelectedScrambleType();
     }
@@ -4057,7 +4082,7 @@ function setManualTimeDigits(nextDigits) {
         updateManualTimeEntryUI();
         return;
     }
-    if (nextDigits) cancelSelectionForSolve();
+    if (nextDigits) sessions.cancelSelection();
     quickActionsState.manualDigits = sanitizeManualDigits(nextDigits);
     updateManualTimeEntryUI();
 }
@@ -4310,10 +4335,6 @@ function ensurePanelExpanded(panelId) {
 
 function hideMobileScrambleActions() {
     getEl('scramble-container')?.classList.remove('scramble-actions-visible');
-}
-
-function getSessionSelects() {
-    return Array.from(document.querySelectorAll('#session-select, #mobile-session-select'));
 }
 
 function getLayoutRect(el) {
@@ -4615,7 +4636,7 @@ function blurManualTimeInput() {
 
 function openManualTimeEntry({ initialDigits = '', focusStrategy = 'deferred' } = {}) {
     if (initialDigits && manualEntryBlocked()) return;
-    if (timer.getState() !== 'idle' && timer.getState() !== 'stopped') return;
+    if (!canUseAppControls()) return;
 
     const manualEntryEl = getEl('manual-time-entry');
     if (!manualEntryEl) return;
@@ -4633,7 +4654,7 @@ function openManualTimeEntry({ initialDigits = '', focusStrategy = 'deferred' } 
 
     quickActionsState.manualEntryActive = true;
     quickActionsState.manualEntryHistoryManaged = shouldManageHistory;
-    if (initialDigits) cancelSelectionForSolve();
+    if (initialDigits) sessions.cancelSelection();
     quickActionsState.manualDigits = sanitizeManualDigits(initialDigits || quickActionsState.manualDigits);
     manualEntryEl.hidden = false;
     document.body.classList.add('manual-time-entry-active');
@@ -4699,7 +4720,17 @@ function syncPersistentManualEntryMode() {
     }
 }
 
-async function commitSolve(elapsed, penalty = null, { isManual = false, phaseSplits = [], phaseCount = 1 } = {}) {
+let runningScramble;
+function readScrambleContext() {
+    return {
+        text: currentScramble,
+        type: getCurrentScrambleType(),
+        trainerCase: getCurrentTrainerCase(),
+        isManual: isCurrentScrambleManual(),
+    };
+}
+
+async function commitSolve(elapsed, penalty = null, { scramble = readScrambleContext(), isManual = scramble.isManual, phaseSplits = [], phaseCount = 1 } = {}) {
     syncStatsCacheWithFilteredSolves();
     const previousStats = {
         best: {
@@ -4707,12 +4738,11 @@ async function commitSolve(elapsed, penalty = null, { isManual = false, phaseSpl
         },
     };
     _skipSolveAddedRefresh = true;
-    const trainerCase = getCurrentTrainerCase();
-    const solve = sessionManager.addSolve(elapsed, currentScramble, isManual, penalty, {
+    const solve = sessionManager.addSolve(elapsed, scramble.text, isManual, penalty, {
         phaseSplits,
         phaseCount,
-        trainerCase,
-        scrambleType: getCurrentScrambleType(),
+        trainerCase: scramble.trainerCase,
+        scrambleType: scramble.type,
     });
     _skipSolveAddedRefresh = false;
     if (!Array.isArray(phaseSplits) || phaseSplits.length < 2) {
@@ -6272,6 +6302,7 @@ function scheduleScramblePreviewThemeRefresh() {
 }
 
 function openScramblePreviewModal() {
+    if (!canUseAppControls()) return;
     if (!scramblePreviewOverlayEl || isScramblePreviewModalOpen()) return;
     pushHistoryState();
     scramblePreviewOverlayEl.classList.add('active');
@@ -6360,28 +6391,31 @@ function initTrainerCasesModal() {
             all: (id) => sessionManager.getTrainerCaseSolvesSnapshot(id),
         },
         history: { push: pushHistoryState, adopt: adoptHistoryInterceptionState, dismiss: backToDismiss },
-        canOpen: () => canOpenSettingsPanel() && !hasBlockingOverlayOpen() && !isSettingsPanelBlocking(),
+        canOpen: () => canUseAppControls() && !hasBlockingOverlayOpen() && !isSettingsPanelBlocking(),
+        captureInteraction: interactions.capture,
         selection: getTrainerCaseSelection,
         activeType: getSelectedScrambleType,
         saveSelection: setTrainerCaseSelection,
         async switchType(type) {
             const sessionId = sessionManager.getActiveSessionId();
-            const current = () => sessionManager.getActiveSessionId() === sessionId && !battleManager.isJoined();
+            const eligible = interactions.capture();
+            const current = () => eligible() && sessionManager.getActiveSessionId() === sessionId && !battleManager.isJoined();
             await applyActiveSessionScrambleType(type, {
                 loadScramble: false, allowWhileLoading: true, shouldApply: current,
             });
             return current() && getSelectedScrambleType() === type;
         },
         async reload(type) {
-            if (getSelectedScrambleType() === type && !battleManager.isJoined()) await reloadScrambleForSelectedType();
+            if (canUseAppControls() && getSelectedScrambleType() === type && !battleManager.isJoined()) await reloadScrambleForSelectedType();
         },
         confirmDiscard: async () => (await customConfirmChoice('Discard unsaved case selection changes?', {
             cancelLabel: 'Keep editing', okLabel: 'Discard changes', okValue: true,
             okClassName: 'btn-danger', defaultAction: 'cancel',
         })) === true,
         showSolve(solve, index, detailLabel, back) {
+            if (!showSolveDetail(solve, index, null, { enableStatNavigation: false, detailLabel })) return false;
             setModalCloseHandler(back);
-            showSolveDetail(solve, index, null, { enableStatNavigation: false, detailLabel });
+            return true;
         },
     });
     const button = getEl('btn-trainer-stats');
@@ -6477,10 +6511,16 @@ async function init() {
         // Kick off initial scramble immediately without waiting for secondary UI/modal wiring
         void loadNewScramble();
     }
-    initModal();
+    initInteractionGuards();
+    initModal(canUseAppControls, closeCustomSelectMenus);
     setModalRetryHandler(retrySolveFromDetail);
+    initSessions();
+    disposeSessionControls = mountSessionControls(sessions, {
+        allowed: canUseAppControls,
+        toggle: toggleCustomSelectMenu,
+        close: closeCustomSelectMenus,
+    });
     initSaveRecoveryNotice();
-    initSessionNotices();
     _dailyStreakModalInitOptions = {
         requestHistoryState: pushHistoryState,
         dismissHistoryState: backToDismiss,
@@ -6488,6 +6528,9 @@ async function init() {
     setModalStatNavigator(openShortcutStatDetail);
     initShortcutTooltips();
     syncModalStatNavigation();
+    // Session startup has finished. Input wiring below runs synchronously.
+    getEl('app-layout').inert = false;
+    getEl('btn-settings').inert = false;
     timer.init(
         document.getElementById('timer-display'),
         [
@@ -6532,7 +6575,6 @@ async function init() {
 
     sessionManager.on('solveAdded', (solve) => {
         dailyStreakStore.upsertSolve(solve);
-        refreshSessionList();
         if (!_skipSolveAddedRefresh) refreshUI();
     });
     sessionManager.on('solvesRecovered', (solves) => {
@@ -6559,7 +6601,6 @@ async function init() {
         dailyStreakStore.deleteSolve(solveIdOrIds);
         battleManager.handleLocalSolveDeleted(solveIdOrIds);
         if (window._isBulkAction) return;
-        refreshSessionList();
         rebuildStatsCache();
         refreshUI();
     });
@@ -6567,7 +6608,6 @@ async function init() {
         const movedSolves = Array.isArray(solves) ? solves : (solve ? [solve] : []);
         dailyStreakStore.updateMovedSolves(movedSolves);
         if (window._isBulkAction) return;
-        refreshSessionList();
         rebuildStatsCache();
         refreshUI();
     });
@@ -6577,8 +6617,6 @@ async function init() {
             dailyStreakStore.deleteSolve(solveIds);
             battleManager.handleLocalSolveDeleted(solveIds);
         }
-        // Active deletion already refreshed the table and stats via sessionChanged.
-        refreshSessionList();
     });
     ensureAutoExportSolveSequenceFloor();
     syncMultiPhaseBodyClass();
@@ -6667,7 +6705,6 @@ async function init() {
 
     // Init UI
     initCustomSelectMenus();
-    refreshSessionList();
     rebuildStatsCache();
     refreshHardwareInputStatus();
     refreshUI();
@@ -6678,7 +6715,6 @@ async function init() {
     initInspectionSpeechUnlockPrompt();
     initInspectionCancelControl();
     initShortcutsOverlay();
-    initSessionControls();
     initFilterControls();
     initSearchMenu();
     initCollapsiblePanels();
@@ -6724,6 +6760,7 @@ async function init() {
     scheduleBackgroundDailyStreakHydration();
 
     graphEvents.on('nodeClick', (payload) => {
+        if (!canUseAppControls()) return;
         const interaction = typeof payload === 'number' ? { idx: payload } : payload;
         const solves = sessionManager.getFilteredSolves();
         const stats = statsCache.getStats();
@@ -7639,6 +7676,16 @@ function syncCustomSelectOverflowState() {
     getEl('stats-panel')?.classList.toggle('custom-select-open', hasOpenCustomSelect);
 }
 
+function toggleCustomSelectMenu(menuEl, buttonEl) {
+    const shouldOpen = !menuEl.classList.contains('open');
+    closeScrambleTypeMenus();
+    closeCustomSelectMenus();
+    if (!shouldOpen || buttonEl.disabled) return;
+    menuEl.classList.add('open');
+    buttonEl.setAttribute('aria-expanded', 'true');
+    syncCustomSelectOverflowState();
+}
+
 function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, ariaLabel }) {
     const selectEl = getEl(selectId);
     const menuEl = getEl(menuId);
@@ -7683,13 +7730,7 @@ function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, aria
 
     buttonEl.addEventListener('click', (event) => {
         event.stopPropagation();
-        const shouldOpen = !menuEl.classList.contains('open');
-        closeScrambleTypeMenus();
-        closeCustomSelectMenus();
-        if (!shouldOpen || buttonEl.disabled) return;
-        menuEl.classList.add('open');
-        buttonEl.setAttribute('aria-expanded', 'true');
-        syncCustomSelectOverflowState();
+        toggleCustomSelectMenu(menuEl, buttonEl);
     });
 
     dropdownEl.addEventListener('click', (event) => {
@@ -7701,7 +7742,7 @@ function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, aria
         const nextValue = optionButton.dataset.value || '';
         closeCustomSelectMenus();
 
-        if (selectEl.value !== nextValue || (selectId.endsWith('session-select') && sessionManager.hasPendingActivation())) {
+        if (selectEl.value !== nextValue) {
             selectEl.value = nextValue;
             selectEl.dispatchEvent(new Event('change', { bubbles: true }));
         } else {
@@ -7717,22 +7758,6 @@ function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, aria
 }
 
 function initCustomSelectMenus() {
-    registerCustomSelectMenu({
-        selectId: 'mobile-session-select',
-        menuId: 'mobile-session-select-menu',
-        buttonId: 'btn-mobile-session-select',
-        dropdownId: 'mobile-session-select-dropdown',
-        ariaLabel: 'Session',
-    });
-
-    registerCustomSelectMenu({
-        selectId: 'session-select',
-        menuId: 'session-select-menu',
-        buttonId: 'btn-session-select',
-        dropdownId: 'session-select-dropdown',
-        ariaLabel: 'Session',
-    });
-
     registerCustomSelectMenu({
         selectId: 'stats-filter-select',
         menuId: 'stats-filter-menu',
@@ -7750,6 +7775,7 @@ function initCustomSelectMenus() {
     });
 
     document.addEventListener('pointerdown', (event) => {
+        if (!canUseAppControls()) return;
         if (event.target instanceof Element && (event.target.closest('.custom-select-menu') || event.target.closest('.floating-move-session-dropdown'))) return;
         closeCustomSelectMenus();
     }, true);
@@ -7824,12 +7850,13 @@ async function retrySolveFromDetail(solve, type, { shouldApply = () => true } = 
     if (battleManager.isJoined() || isBattleEnvironmentActive) {
         return 'Leave battle mode to retry a solve.';
     }
-    if (!canOpenSettingsPanel()) return 'Stop the timer before retrying a solve.';
+    if (!canUseAppControls()) return 'Stop the timer before retrying a solve.';
     const sessionId = sessionManager.getActiveSessionId();
     const requestId = scrambleUiRequestId;
-    const canRetry = () => shouldApply() && requestId === scrambleUiRequestId
+    const eligible = interactions.capture();
+    const canRetry = () => eligible() && shouldApply() && requestId === scrambleUiRequestId
         && sessionId === sessionManager.getActiveSessionId()
-        && canOpenSettingsPanel() && !battleManager.isJoined() && !isBattleEnvironmentActive;
+        && canUseAppControls() && !battleManager.isJoined() && !isBattleEnvironmentActive;
     // Cancelled selections restore the session's persisted puzzle as well as
     // leaving the active scramble and its history intact.
     if (sessionId) await sessionManager.setSessionScrambleType(sessionId, type, { shouldApply: canRetry });
@@ -7866,6 +7893,7 @@ async function applyActiveSessionScrambleType(nextType, {
     allowWhileLoading = false,
     shouldApply = null,
 } = {}) {
+    if (!canUseAppControls()) return false;
     if (!allowWhileLoading && document.getElementById('scramble-text')?.classList.contains('loading')) return false;
     if (battleManager.isJoined() || isBattleEnvironmentActive || sessionManager.isReplacingSession()) return false;
 
@@ -7873,7 +7901,7 @@ async function applyActiveSessionScrambleType(nextType, {
     if (activeSessionId) {
         const requestId = ++sessionPuzzleRequestId;
         const current = () => activeSessionId === sessionManager.getActiveSessionId()
-            && requestId === sessionPuzzleRequestId && canOpenSettingsPanel()
+            && requestId === sessionPuzzleRequestId && canUseAppControls()
             && !battleManager.isJoined() && !isBattleEnvironmentActive && (!shouldApply || shouldApply());
         try {
             await sessionManager.setSessionScrambleType(activeSessionId, nextType, { shouldApply: current });
@@ -7907,6 +7935,16 @@ async function syncScrambleTypeWithActiveSession({ loadScramble = false } = {}) 
     }
 
     return changed;
+}
+
+// Invalidate both foreground revisions without stopping queue replenishment.
+function discardPendingScramble() {
+    const request = pendingScrambleRequest;
+    if (request?.id !== scrambleUiRequestId) return null;
+    pendingScrambleRequest = null;
+    ++scrambleUiRequestId;
+    cancelPendingScramble();
+    return request;
 }
 
 async function loadNewScramble() {
@@ -7946,6 +7984,7 @@ async function loadNewScramble() {
     }, 120);
 
     try {
+        pendingScrambleRequest = { id: requestId, kind: 'draw', type: requestedType };
         const nextScramble = await getScramble();
         if (requestId !== scrambleUiRequestId || nextScramble == null) return '';
         currentScramble = nextScramble;
@@ -7955,6 +7994,7 @@ async function loadNewScramble() {
         console.error('Failed to load scramble:', error);
         showScrambleRetry(el, requestId);
     } finally {
+        if (pendingScrambleRequest?.id === requestId) pendingScrambleRequest = null;
         window.clearTimeout(loadingTimer);
     }
 }
@@ -7969,7 +8009,7 @@ function showScrambleRetry(el, requestId) {
     retry.textContent = 'Retry';
     retry.addEventListener('click', (event) => {
         event.stopPropagation();
-        if (requestId !== scrambleUiRequestId || !canOpenSettingsPanel()
+        if (requestId !== scrambleUiRequestId || !canUseAppControls()
             || battleManager.isJoined() || isBattleEnvironmentActive) return;
         retry.disabled = true;
         void loadNewScramble();
@@ -8117,8 +8157,9 @@ function updateScrambleUI(scrambleStr) {
 }
 
 async function loadNextScramble({ preserveManualTimeFocus = false } = {}) {
+    if (!canUseAppControls()) return false;
     const refocusManualInput = () => {
-        if (preserveManualTimeFocus && isManualTimeEntryActive() && isPersistentTypingEntryModeEnabled()) {
+        if (canUseAppControls() && preserveManualTimeFocus && isManualTimeEntryActive() && isPersistentTypingEntryModeEnabled()) {
             focusManualTimeInput();
         }
     };
@@ -8140,6 +8181,7 @@ async function loadNextScramble({ preserveManualTimeFocus = false } = {}) {
     }, 120);
 
     try {
+        pendingScrambleRequest = { id: requestId, kind: 'next' };
         const nextScramble = await getNextScramble();
         if (requestId !== scrambleUiRequestId || nextScramble == null) return false;
         updateScrambleUI(nextScramble);
@@ -8150,6 +8192,7 @@ async function loadNextScramble({ preserveManualTimeFocus = false } = {}) {
         showScrambleRetry(textEl, requestId);
         return false;
     } finally {
+        if (pendingScrambleRequest?.id === requestId) pendingScrambleRequest = null;
         window.clearTimeout(loadingTimer);
         refocusManualInput();
     }
@@ -8212,7 +8255,9 @@ function initScrambleControls() {
         keepSubsetOpen = false,
         menuEl = null,
     } = {}) {
+        const current = interactions.capture();
         const changed = await applyActiveSessionScrambleType(nextType, { loadScramble: false });
+        if (!current()) return;
         if (closeAfterSelect) {
             closeScrambleTypeMenus();
         }
@@ -8244,6 +8289,7 @@ function initScrambleControls() {
     // 1. Copy
     textEl.addEventListener('click', () => {
         if (textEl.classList.contains('loading')) return;
+        if (!canUseAppControls()) return copyCurrentScrambleToClipboard();
         closeScrambleTypeMenus();
         if (mobileViewportQuery.matches) {
             clearNewBestAlert();
@@ -8259,6 +8305,7 @@ function initScrambleControls() {
     });
 
     copyBtn?.addEventListener('click', () => {
+        if (!canUseAppControls()) return copyCurrentScrambleToClipboard();
         closeScrambleTypeMenus();
         copyCurrentScrambleToClipboard();
         setScrambleActionsVisible(false);
@@ -8290,6 +8337,7 @@ function initScrambleControls() {
         });
 
         dropdownEl?.addEventListener('pointerover', (event) => {
+            if (!canUseAppControls()) return;
             if (coarsePointerQuery.matches || (event instanceof PointerEvent && event.pointerType !== 'mouse')) return;
             if (!menuEl.classList.contains('open')) return;
 
@@ -8368,6 +8416,7 @@ function initScrambleControls() {
 
     // 2. Edit
     function startEdit() {
+        if (!canUseAppControls()) return;
         if (battleManager.isJoined()) return;
         if (textEl.classList.contains('loading')) return;
         setScrambleActionsVisible(false);
@@ -8383,6 +8432,7 @@ function initScrambleControls() {
             // Render initially so it's populated when modal opens
             renderScramblePreviewDisplays(currentScramble);
 
+            const current = interactions.capture();
             customPrompt('', currentScramble, 1000, 'Edit scramble', 'Enter scramble...', (val) => {
                 renderScramblePreviewDisplays(val);
             }).then((val) => {
@@ -8391,12 +8441,13 @@ function initScrambleControls() {
                     if (promptInput) promptInput.classList.remove('scramble-font');
                 }, 300);
 
-                if (val === null) {
+                if (!current() || val === null) {
                     renderScramblePreviewDisplays(currentScramble);
                     return;
                 }
                 const trimmed = val.trim();
                 if (trimmed !== currentScramble) {
+                    discardPendingScramble();
                     setCurrentScramble(trimmed);
                     updateScrambleUI(trimmed);
                 } else {
@@ -8424,7 +8475,8 @@ function initScrambleControls() {
         textEl.style.display = 'block';
         inputEl.style.display = 'none';
 
-        if (val !== currentScramble) {
+        if (canUseAppControls() && val !== currentScramble) {
+            discardPendingScramble();
             setCurrentScramble(val);
             updateScrambleUI(val);
         } else {
@@ -8460,10 +8512,14 @@ function initScrambleControls() {
 
     // 3. Navigation
     prevBtn.addEventListener('click', () => {
+        if (!canUseAppControls()) return;
         if (textEl.classList.contains('loading')) return;
         closeScrambleTypeMenus();
         const s = getPrevScramble();
-        if (s !== null) updateScrambleUI(s);
+        if (s !== null) {
+            discardPendingScramble();
+            updateScrambleUI(s);
+        }
     });
 
     nextBtn.addEventListener('click', () => {
@@ -8471,6 +8527,7 @@ function initScrambleControls() {
     });
 
     document.addEventListener('pointerdown', (event) => {
+        if (!canUseAppControls()) return;
         if (event.target instanceof Element && event.target.closest('.scramble-type-menu')) return;
         closeScrambleTypeMenus();
         if (!mobileViewportQuery.matches) return;
@@ -9131,11 +9188,6 @@ function getShiftStatShortcutType(event) {
     return slots[slotIndex]?.statType || null;
 }
 
-function canOpenSettingsPanel() {
-    const state = timer.getState();
-    return state === 'idle' || state === 'stopped';
-}
-
 function toggleDeltaDisplayShortcut() {
     const nextShowDelta = !settings.get('showDelta');
     settings.set('showDelta', nextShowDelta);
@@ -9259,7 +9311,7 @@ function scheduleLazySettingsPanelInit() {
 function openSettingsPanel({ isSwitching = false } = {}) {
     ensureSettingsPanelInitialized();
     if (!settingsOverlayEl) return false;
-    if (!settingsOverlayEl.classList.contains('active') && !canOpenSettingsPanel()) return false;
+    if (!settingsOverlayEl.classList.contains('active') && !canUseAppControls()) return false;
 
     if (!isSwitching) pushHistoryState();
     settingsOverlayEl.classList.add('active');
@@ -9289,7 +9341,7 @@ function closeSettingsPanel({ isPopState = false, isSwitching = false } = {}) {
 
 function openKeyboardShortcutsOverlay({ closeSettings = false, isSwitching = false } = {}) {
     if (!shortcutsOverlayEl) return false;
-    if (!shortcutsOverlayEl.classList.contains('active') && !canOpenSettingsPanel()) return false;
+    if (!shortcutsOverlayEl.classList.contains('active') && !canUseAppControls()) return false;
 
     if (closeSettings) closeSettingsPanel({ isSwitching: true });
     if (!isSwitching) pushHistoryState();
@@ -9361,22 +9413,6 @@ function getAltScrambleTypeShortcut(event) {
     return ALT_SCRAMBLE_TYPE_SHORTCUTS.get(event.code) || null;
 }
 
-async function switchActiveSessionByOffset(offset) {
-    if (!Number.isFinite(offset) || offset === 0) return false;
-
-    const sessions = sessionManager.getSessions();
-    if (sessions.length <= 1) return false;
-
-    const requestedId = sessionManager.getRequestedSessionId();
-    const currentIndex = sessions.findIndex((session) => session.id === requestedId);
-    if (currentIndex === -1) return false;
-
-    const nextIndex = (currentIndex + offset + sessions.length) % sessions.length;
-    if (nextIndex === currentIndex) return false;
-
-    return selectSession(sessions[nextIndex].id);
-}
-
 // ──── Keyboard Shortcuts ────
 function initKeyboardShortcuts() {
     document.addEventListener('keydown', (e) => {
@@ -9384,7 +9420,7 @@ function initKeyboardShortcuts() {
         if (e.key !== 'Escape') return;
         if (!isPersistentTypingEntryModeEnabled() || isManualTimeInputFocused()) return;
         if (hasBlockingOverlayOpen() || isSettingsPanelBlocking()) return;
-        if (timer.getState() !== 'idle' && timer.getState() !== 'stopped') return;
+        if (!canUseAppControls()) return;
         if (!isMobilePanelShortcutAllowed('timer')) return;
         if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) return;
 
@@ -9406,6 +9442,10 @@ function initKeyboardShortcuts() {
         const normalizedKey = String(e.key).toLowerCase();
         const isSelectAllShortcut = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && normalizedKey === 'a';
         const isSearchShortcut = (e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && normalizedKey === 'f';
+        if (!canUseAppControls()) {
+            if (isSearchShortcut || isSelectAllShortcut || isShortcutHelpKey) e.preventDefault();
+            return;
+        }
         if (isShortcutHelpKey) {
             e.preventDefault();
 
@@ -9427,8 +9467,6 @@ function initKeyboardShortcuts() {
 
         if (isSearchShortcut) {
             if (hasBlockingOverlayOpen() || isSettingsPanelBlocking()) return;
-            if (timer.getState() !== 'idle' && timer.getState() !== 'stopped') return;
-
             e.preventDefault();
             switchToMobileStatsPanelForShortcut();
             closeCustomSelectMenus();
@@ -9496,8 +9534,6 @@ function initKeyboardShortcuts() {
 
         if (isSelectAllShortcut) {
             if (hasBlockingOverlayOpen() || isSettingsPanelBlocking()) return;
-            if (timer.getState() !== 'idle' && timer.getState() !== 'stopped') return;
-
             e.preventDefault();
             switchToMobileStatsPanelForShortcut();
             selectAllCurrentTableSolves();
@@ -9520,9 +9556,6 @@ function initKeyboardShortcuts() {
 
         if (isManualTimeInputFocused() && (e.code === 'Period' || e.code === 'Comma')) return;
 
-        // Ignore if timer is running or holding
-        if (timer.getState() !== 'idle' && timer.getState() !== 'stopped') return;
-
         if (altSessionShortcutOffset || altScrambleTypeShortcut) {
             if (isSolveModalActive) return;
             if (altSessionShortcutOffset && !isMobileAnyPanelShortcutAllowed(['timer', 'stats'])) return;
@@ -9533,7 +9566,7 @@ function initKeyboardShortcuts() {
             closeScrambleTypeMenus();
 
             if (altSessionShortcutOffset) {
-                void switchActiveSessionByOffset(altSessionShortcutOffset);
+                void sessions.navigate(altSessionShortcutOffset);
                 return;
             }
 
@@ -10080,19 +10113,18 @@ async function onSolveComplete(elapsed, penalty = null, phaseInfo = {}) {
         renderPhaseSplitDisplay(finalPhaseSplits);
     }
 
-    try {
-        await commitSolve(elapsed, penalty, {
-            isManual: isCurrentScrambleManual(),
-            phaseSplits: finalPhaseSplits,
-            phaseCount: phaseInfo?.phaseCount || 1,
-        });
-    } finally {
-        backToDismiss();
-    }
+    // Release our marker synchronously. A slow next draw or upload must
+    // never dismiss a later solve or a dialog opened after this stop.
+    if (!hasBlockingOverlayOpen() && !isSettingsPanelBlocking()) backToDismiss();
+    await commitSolve(elapsed, penalty, {
+        scramble: runningScramble,
+        phaseSplits: finalPhaseSplits,
+        phaseCount: phaseInfo?.phaseCount || 1,
+    });
 }
 
 function onTimerStarted() {
-    pushHistoryState();
+    if (!suspendedDialogs.length) pushHistoryState();
     renderPhaseSplitDisplay([], { phaseCount: getConfiguredPhaseCount() });
     // Info hidden via onTimerStateChange
 }
@@ -10239,8 +10271,108 @@ function onInspectionAlert(seconds) {
     }
 }
 
-function onTimerStateChange(state) {
-    if (state !== 'idle' && state !== 'stopped') cancelSelectionForSolve();
+// Keep controls as hit targets while visible. Making a panel inert would turn a
+// tap on a disabled action into a press on the timer/background underneath it.
+const appControlSelector = [
+    'button', 'input', 'textarea', 'select', 'a', '[role="button"]', '[data-no-timer-start]',
+    '.panel', '.modal-overlay', '.settings-overlay', '#timer-info', '#mobile-panel-tabs',
+    '.custom-select-menu', '.scramble-type-menu', '.floating-move-session-dropdown',
+].join(', ');
+
+let timerMenus;
+function initInteractionGuards() {
+    timerMenus = document.querySelectorAll('.custom-select-menu, .scramble-type-menu');
+    const guard = (event) => {
+        if (canUseAppControls()) return;
+        const target = event.target;
+        if (!(target instanceof Element) || target.closest('#inspection-cancel-wrap')) return;
+        // The camera layout can move the actual timer inside a panel.
+        if (target.closest('#timer-display-wrapper') && !target.closest('button, input')) return;
+        if (!target.closest(appControlSelector)) return;
+        if (event.type === 'focusin') {
+            if (target instanceof HTMLElement) target.blur();
+            return;
+        }
+        // A queued reload still needs to report the update guard's refusal.
+        if (event.type === 'click' && target.closest('#changelog-build .reload, .sw-update-toast-reload')) return;
+        if (!document.body.classList.contains('solving') && !target.closest('.modal-overlay')
+            && target.closest('#scramble-text:not(.loading):not(:has(button)), #btn-copy-scramble, #graph-controls [data-action], #btn-graph-tools')) {
+            if (event.type === 'pointerdown') event.preventDefault();
+            return;
+        }
+        // Leave scrolling, hover and pointer release alone. Block activation
+        // before dynamic table/menu handlers, default focus or timer dispatch.
+        if (event.type === 'click' || target.closest('button, input, textarea, select, a, [tabindex]')) {
+            event.preventDefault();
+        }
+        event.stopImmediatePropagation();
+    };
+    document.addEventListener('pointerdown', guard, true);
+    document.addEventListener('click', guard, true);
+    document.addEventListener('focusin', guard, true);
+    window.addEventListener('keydown', (event) => {
+        if (canUseAppControls()) return;
+        if (event.key === 'Tab') event.preventDefault();
+        // Only hardware can start behind an existing blocking dialog. Keep
+        // its shortcuts (including Enter-to-confirm) suspended until stop.
+        if (suspendedDialogs.length) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (event.key === 'Escape') timer.cancelInspection();
+        }
+    }, true);
+}
+
+let suspendedDialogs = [];
+function takeTimerInput() {
+    sessions.cancelSelection();
+    interactions.invalidate();
+    ++sessionPuzzleRequestId;
+    if (!trainerDialog?.isOpen()) trainerDialog?.dispose();
+    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+        document.activeElement.blur();
+    }
+    if (isHardwareTimeEntryMode(getSelectedTimeEntryMode())) {
+        suspendedDialogs = Array.from(document.querySelectorAll('.modal-overlay.active:not([inert]), .settings-overlay.active:not([inert])'));
+        for (const dialog of suspendedDialogs) dialog.inert = true;
+    }
+    const interrupted = discardPendingScramble();
+    if (interrupted) {
+        // Remember initial draws, puzzle changes, advancement and Retry.
+        // An optional Next never schedules a replacement on cancellation.
+        if (interrupted.kind === 'draw') {
+            pendingScrambleRequest = { id: scrambleUiRequestId, kind: 'interrupted', type: interrupted.type };
+        }
+        const text = getEl('scramble-text');
+        if (interrupted.kind === 'next' && !currentScramble) {
+            // Next can also be requested from the initial failure screen.
+            showScrambleRetry(text, scrambleUiRequestId);
+        } else if (currentScramble && (text.classList.contains('loading') || text.querySelector('button'))) {
+            renderScrambleText(currentScramble);
+            text.classList.remove('loading');
+        }
+    }
+}
+
+function onTimerStateChange(state, previous) {
+    const active = !allowsAppInteraction(state);
+    if (active && allowsAppInteraction(previous)) takeTimerInput();
+    if (!active && !allowsAppInteraction(previous)) {
+        for (const dialog of suspendedDialogs) dialog.inert = false;
+        suspendedDialogs = [];
+        // Inspection cancellation can restore STOPPED too. Only a stop from
+        // RUNNING is followed by commitSolve's own advancement.
+        const request = pendingScrambleRequest;
+        if (request?.kind === 'interrupted') {
+            pendingScrambleRequest = null;
+            const completed = previous === TimerState.RUNNING && state === TimerState.STOPPED;
+            if (!completed && request.id === scrambleUiRequestId && request.type === getSelectedScrambleType()
+                && !battleManager.isJoined() && !isBattleEnvironmentActive) {
+                void loadNewScramble();
+            }
+        }
+    }
+    if (state === TimerState.RUNNING && previous !== state) runningScramble = readScrambleContext();
     syncInspectionSpeechUnlockPromptVisibility();
     syncInspectionCancelControl(state);
     syncServiceWorkerUpdateToastState();
@@ -10250,9 +10382,8 @@ function onTimerStateChange(state) {
     const deltaEl = document.getElementById('timer-delta');
     const timerDisplayWrapper = document.getElementById('timer-display-wrapper');
     const shouldFocusTimer = state === 'running' || state === 'ready' || isInspectionState(state);
-    const shouldLockMobileScramble = state !== 'idle' && state !== 'stopped';
 
-    if (mobileViewportQuery.matches && shouldLockMobileScramble) {
+    if (mobileViewportQuery.matches && active) {
         lockMobileScrambleLayoutFreeze();
     }
 
@@ -10262,7 +10393,7 @@ function onTimerStateChange(state) {
 
     const isPreSolveState = state === 'holding' || state === 'ready' || isInspectionState(state);
 
-    if (state !== 'idle' && state !== 'stopped') {
+    if (active) {
         if (quickActionsState.manualEntryActive) {
             closeManualTimeEntry({ restoreQuickActions: false });
         } else if (quickActionsState.visible) {
@@ -10278,7 +10409,12 @@ function onTimerStateChange(state) {
     // Toggle solving class for focus mode
     const hideUIWhileSolving = settings.get('hideUIWhileSolving');
     const actualShouldHideUI = mobileViewportQuery.matches ? shouldFocusTimer : (shouldFocusTimer && hideUIWhileSolving);
-    document.body.classList.toggle('solving', actualShouldHideUI);
+    if (document.body.classList.contains('solving') !== actualShouldHideUI) {
+        document.body.classList.toggle('solving', actualShouldHideUI);
+        for (const menu of timerMenus) {
+            menu.inert = actualShouldHideUI;
+        }
+    }
 
     if (timerDisplayWrapper) scheduleViewportLayoutSync();
 
@@ -10291,7 +10427,7 @@ function onTimerStateChange(state) {
         clearInspectionAlert();
     }
 
-    if (state !== 'idle' && state !== 'stopped') {
+    if (active) {
         clearNewBestAlert();
         clearPenaltyShortcutAlert();
     }
@@ -10505,8 +10641,9 @@ function getDistributionOptionsForContext(sourceContext) {
 
 async function showScopedTimeDistribution() {
     try {
+        const current = interactions.capture();
         const mod = await ensureDistributionModule();
-        if (!canOpenSettingsPanel()) return;
+        if (!current()) return;
         // Session, search, and phase source may have changed during the first import.
         const scopedSolves = getSearchScopedSolves();
         const { sourceContext } = getGraphDistributionSourceData(scopedSolves);
@@ -10662,7 +10799,6 @@ function refreshUI() {
         });
     }
     updateTimerInfo(stats, solves);
-    refreshSessionList();
 
     // Sync timer display with last solve if not running
     const state = timer.getState();
@@ -12203,6 +12339,7 @@ function closeSessionStatsModal({ isPopState = false, preserveHistoryState = fal
 }
 
 function showSessionStatsModal({ preserveHistoryState = false } = {}) {
+    if (!canUseAppControls()) return;
     if (!sessionStatsOverlayEl) return;
 
     if (!isSessionStatsModalOpen() && !preserveHistoryState) pushHistoryState();
@@ -13742,88 +13879,6 @@ function renderSolvesTable(solves, stats) {
     };
 }
 
-// ──── Session Controls ────
-function cancelSelectionForSolve() {
-    if (!sessionManager.hasPendingActivation()) return;
-    sessionManager.cancelPendingActivation();
-    syncSessionActionButtons();
-}
-
-function syncSessionActionButtons() {
-    const replacing = sessionManager.isReplacingSession();
-    const changingList = sessionManager.isChangingSessionList();
-    getEl('btn-new-session').disabled = changingList;
-    getEl('btn-rename-session').disabled = replacing;
-    getEl('btn-delete-session').disabled = isSearchActive || changingList;
-    for (const select of getSessionSelects()) {
-        const button = getEl(`btn-${select.id}`);
-        select.disabled = replacing;
-        button.disabled = replacing;
-        button.setAttribute('aria-busy', String(sessionManager.hasPendingActivation()));
-    }
-}
-
-async function runSessionControl(action, operation) {
-    if (_swUpdateReloadPending || sessionManager.isReplacingSession()) return false;
-    if (!canOpenSettingsPanel() || quickActionsState.manualDigits || battleManager.hasPendingSolveUpload()) {
-        showSessionNotice('Finish the current solve or clear the entered time before changing sessions.');
-        return false;
-    }
-    dismissSessionNotice();
-    try {
-        const pending = operation();
-        syncSessionActionButtons();
-        return await pending;
-    } catch (error) {
-        console.warn(`Could not ${action}:`, error);
-        showSessionNotice(error?.code === 'SESSION_CHANGED'
-            ? 'Sessions changed in another tab. Reload when saves finish and review before deleting.'
-            : `Could not ${action}. Check browser storage and try again.`);
-        return false;
-    } finally {
-        syncSessionActionButtons();
-    }
-}
-
-function selectSession(id) {
-    return runSessionControl('switch sessions', () => sessionManager.setActiveSession(id));
-}
-
-function initSessionControls() {
-    getSessionSelects().forEach((select) => {
-        select.onchange = () => {
-            const requested = select.value;
-            // Keep both labels on the solve destination until sessionChanged.
-            select.value = sessionManager.getActiveSessionId();
-            syncCustomSelectMenu(select.id);
-            return selectSession(requested);
-        };
-    });
-
-    getEl('btn-new-session').onclick = async () => {
-        const created = await runSessionControl('create the session', () => sessionManager.createSession());
-        if (created && created !== sessionManager.getActiveSession()) refreshSessionList();
-    };
-
-    getEl('btn-rename-session').onclick = async () => {
-        const session = sessionManager.getActiveSession();
-        const name = await customPrompt('', session.name, 50, 'Session name', 'Enter session name...');
-        if (!name?.trim() || session !== sessionManager.getActiveSession()) return;
-        const renamed = await runSessionControl('rename the session', () => sessionManager.renameSession(session.id, name.trim()));
-        if (renamed) refreshSessionList();
-    };
-
-    getEl('btn-delete-session').onclick = async () => {
-        if (isSearchActive) return;
-        const session = sessionManager.getActiveSession();
-        if (!await customConfirm('Delete this session and all its solves?')) return;
-        if (isSearchActive || session !== sessionManager.getActiveSession()) return;
-        await runSessionControl('delete the session', () => sessionManager.deleteSession(session.id));
-    };
-
-    syncSessionActionButtons();
-}
-
 function initBattleControls() {
     const overlay = getEl('battle-overlay');
     const createOverlay = getEl('battle-create-overlay');
@@ -14441,23 +14496,6 @@ function initChangelogControls() {
     syncChangelogUnreadUI();
 }
 
-function refreshSessionList() {
-    const sessions = sessionManager.getSessions();
-    const activeId = sessionManager.getActiveSessionId();
-    const optionsMarkup = sessions.map(s =>
-        `<option value="${s.id}" ${s.id === activeId ? 'selected' : ''}>${s.name} (${s.solveCount})</option>`
-    ).join('');
-
-    getSessionSelects().forEach((select) => {
-        select.innerHTML = optionsMarkup;
-        select.value = activeId;
-    });
-
-    syncCustomSelectMenu('session-select');
-    syncCustomSelectMenu('mobile-session-select');
-    syncSearchBulkMoveOptions();
-}
-
 function onSessionChanged() {
     const requestId = ++sessionPuzzleRequestId;
     _pendingSolvesTableViewportReset = true;
@@ -14507,7 +14545,7 @@ function initFilterControls() {
         if (!isCustom || !focus) return;
 
         window.requestAnimationFrame(() => {
-            if (filterSelect.value !== 'custom') return;
+            if (!canUseAppControls() || filterSelect.value !== 'custom') return;
             customInput.focus({ preventScroll: true });
             if (typeof customInput.setSelectionRange === 'function') {
                 const len = customInput.value.length;
@@ -14572,8 +14610,6 @@ function syncSearchMenuVisibility({ focusInput = false } = {}) {
     const sessionInfoEl = document.getElementById('session-info');
     if (!summaryEl || !searchMenuEl || !sessionInfoEl) return;
 
-    syncSessionActionButtons();
-
     if (isSearchActive) {
         summaryEl.hidden = true;
         summaryEl.style.display = 'none';
@@ -14581,12 +14617,11 @@ function syncSearchMenuVisibility({ focusInput = false } = {}) {
         sessionInfoEl.style.display = 'none';
         searchMenuEl.hidden = false;
         searchMenuEl.style.display = 'flex';
-        syncSearchBulkMoveOptions();
         updateBulkActionProgressUI();
         updateSearchBulkActionUI();
         if (focusInput) {
             window.requestAnimationFrame(() => {
-                document.getElementById('stats-search-input')?.focus();
+                if (canUseAppControls() && isSearchActive) document.getElementById('stats-search-input')?.focus();
             });
         }
     } else {
@@ -14687,6 +14722,7 @@ function toggleSearchMenu(forceActive) {
     }
 
     isSearchActive = nextActive;
+    sessions.refreshAvailability();
 
     if (!isSearchActive) {
         clearSelectedSolveState();
@@ -14706,8 +14742,7 @@ function updateSearchBulkActionUI() {
     const selectAllBtn = document.getElementById('btn-search-select-all');
     const clearFiltersBtn = document.getElementById('btn-search-clear-filters');
     const matchCount = Array.isArray(_tableSortedIndices) ? _tableSortedIndices.length : 0;
-    const activeSessionId = sessionManager.getActiveSessionId();
-    const hasMoveTargets = sessionManager.getSessions().some((session) => session.id !== activeSessionId);
+    const hasMoveTargets = sessions.snapshot().sessions.length > 1;
     const bulkActionActive = bulkActionProgressState.active;
 
     if (countEl) {
@@ -14721,7 +14756,6 @@ function updateSearchBulkActionUI() {
     const hasSelection = selectedSolveIds.size > 0;
     if (moveSelect instanceof HTMLSelectElement) {
         moveSelect.disabled = bulkActionActive || !hasSelection || !hasMoveTargets;
-        syncCustomSelectMenu('search-bulk-move-select');
     }
     if (moveBtn) moveBtn.disabled = bulkActionActive || !hasSelection || !hasMoveTargets;
     if (deleteBtn) deleteBtn.disabled = bulkActionActive || !hasSelection;
@@ -14729,23 +14763,20 @@ function updateSearchBulkActionUI() {
     if (clearFiltersBtn) clearFiltersBtn.disabled = bulkActionActive;
 }
 
-function syncSearchBulkMoveOptions() {
+function syncSearchBulkMoveOptions({ sessions, activeId }) {
     const moveSelect = document.getElementById('search-bulk-move-select');
     if (!(moveSelect instanceof HTMLSelectElement)) return;
 
-    const activeId = sessionManager.getActiveSessionId();
-    const sessions = sessionManager.getSessions().filter((session) => session.id !== activeId);
+    const destinations = sessions.filter(session => session.id !== activeId);
     const previousValue = moveSelect.value;
-
-    moveSelect.innerHTML = '<option value="" hidden disabled>Move to...</option>';
-    sessions.forEach((session) => {
-        const opt = document.createElement('option');
-        opt.value = session.id;
-        opt.textContent = `${session.name} (${session.solveCount})`;
-        moveSelect.appendChild(opt);
-    });
-
-    moveSelect.value = sessions.some((session) => session.id === previousValue) ? previousValue : '';
+    const prompt = new Option('Move to...', '');
+    prompt.hidden = true;
+    prompt.disabled = true;
+    moveSelect.replaceChildren(prompt, ...destinations.map(session =>
+        new Option(`${session.name} (${session.solveCount})`, session.id)
+    ));
+    moveSelect.value = destinations.some(session => session.id === previousValue) ? previousValue : '';
+    updateSearchBulkActionUI();
     syncCustomSelectMenu('search-bulk-move-select');
 }
 
@@ -14844,6 +14875,14 @@ async function deleteSelectedSolves() {
 }
 
 function initSearchMenu() {
+    let previous;
+    sessions.subscribe(state => {
+        if (previous?.sessions !== state.sessions || previous.activeId !== state.activeId) {
+            syncSearchBulkMoveOptions(state);
+        }
+        previous = state;
+    });
+
     const searchInput = document.getElementById('stats-search-input');
     const indexMin = document.getElementById('search-filter-index-min');
     const indexMax = document.getElementById('search-filter-index-max');
@@ -14929,8 +14968,6 @@ function initSearchMenu() {
     const moveSelect = document.getElementById('search-bulk-move-select');
 
     if (moveSelect) {
-        syncSearchBulkMoveOptions();
-
         moveSelect.onchange = async () => {
             const targetSessionId = moveSelect.value;
             if (bulkActionProgressState.active || !targetSessionId || selectedSolveIds.size === 0) return;
@@ -14938,7 +14975,7 @@ function initSearchMenu() {
             syncCustomSelectMenu('search-bulk-move-select');
 
             const solveIds = Array.from(selectedSolveIds);
-            const targetSessionName = sessionManager.getSessions().find((session) => session.id === targetSessionId)?.name || '';
+            const targetSessionName = sessions.snapshot().sessions.find((session) => session.id === targetSessionId)?.name || '';
             let progressShown = false;
             let latestSnapshot = {
                 visible: true,
@@ -15021,7 +15058,6 @@ function initSearchMenu() {
             selectionAnchorSolveIndex = -1;
             selectionAnchorSolveId = null;
             activeRangeSelectedSolveIds.clear();
-            syncSearchBulkMoveOptions();
             updateSearchBulkActionUI();
             rebuildStatsCache();
             refreshUI();

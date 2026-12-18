@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createSessions } from '../src/features/sessions/sessions.ts';
 import { createStorageHarness } from './helpers/storage-harness.mjs';
 
 const harness = createStorageHarness();
@@ -629,4 +630,162 @@ test('reselecting the displayed session cancels the request without reloading or
     assertActive(manager, 'A', 2);
     assert.deepEqual(changes, []);
     assert.deepEqual(harness.reads.map(r => r.sessionId), ['A', 'B']);
+});
+
+function observeSessions(manager, promptName = async () => null) {
+    const states = [], notices = [];
+    const feature = createSessions({
+        manager, guard: () => null, searchActive: () => false,
+        confirmDelete: async () => true, promptName,
+        notice: message => notices.push(message),
+        viewFailed: error => notices.push(error),
+    });
+    feature.subscribe(state => states.push(state));
+    return { feature, states, notices };
+}
+
+test('projection follows real B → C → B requests, ignores late failure and cancels without a second read', async () => {
+    const { manager } = await setup();
+    const { feature, states, notices } = observeSessions(manager);
+    const first = intercept('readonly');
+    const old = feature.navigate(1);
+    await first.ready;
+    const middle = feature.navigate(1);
+    const last = intercept('readonly');
+    const current = feature.navigate(-1);
+    await last.ready;
+    assert.deepEqual(states.map(s => [s.activeId, s.requestedId, s.activationPending]), [
+        ['A', 'A', false], ['A', 'B', true], ['A', 'C', true], ['A', 'B', true],
+    ]);
+    first.finish(new Error('obsolete'));
+    assert.equal((await old).status, 'unchanged');
+    assert.equal((await middle).status, 'unchanged');
+    assert.equal(states.length, 4);
+    assert.deepEqual(notices.filter(Boolean), []);
+    last.finish();
+    assert.equal((await current).status, 'changed');
+    assert.equal(states.at(-1).activeId, 'B');
+    assert.equal(states.at(-1).activationPending, false);
+
+    const paused = intercept('readonly');
+    const external = manager.setActiveSession('C');
+    await paused.ready;
+    assert.equal(feature.snapshot().requestedId, 'C');
+    assert.equal((await feature.select('B')).status, 'unchanged');
+    assert.equal(states.at(-1).activationPending, false);
+    paused.finish();
+    assert.equal(await external, false);
+    assert.deepEqual(harness.reads.map(row => row.sessionId), ['A', 'B', 'B', 'C']);
+});
+
+test('targetless creation can lose activation, and a failed replacement releases all controls', async () => {
+    const { manager } = await setup();
+    const { feature, states } = observeSessions(manager);
+    const gate = intercept('readwrite');
+    const creating = feature.create();
+    await gate.ready;
+    const pending = states.at(-1);
+    assert.equal(pending.requestedId, pending.activeId);
+    assert.equal(pending.activationPending, true);
+    assert.equal(pending.canCreate, false);
+    assert.equal(pending.canDelete, false);
+    assert.equal(pending.canSelect, true);
+    assert.equal((await feature.create()).status, 'blocked');
+    await manager.setActiveSession('B');
+    assert.equal(states.at(-1).changingList, true);
+    assert.equal(states.at(-1).activationPending, false);
+    gate.finish();
+    const result = await creating;
+    assert.deepEqual(result, { status: 'created', selected: false, id: states.at(-1).sessions.at(-1).id });
+    assert.equal(states.at(-1).canCreate, true);
+    const replacement = intercept('readonly');
+    const removing = feature.remove();
+    await replacement.ready;
+    assert.equal(states.at(-1).replacing, true);
+    assert.equal(states.at(-1).canSelect, false);
+    assert.equal((await feature.navigate(1)).status, 'blocked');
+    replacement.finish(new Error('failed replacement'));
+    assert.equal((await removing).status, 'failed');
+    assert.equal(states.at(-1).activeId, 'B');
+    assert.equal(states.at(-1).canSelect, true);
+    assert.equal(states.at(-1).canDelete, true);
+});
+
+test('failed switches release intent, durable creation and retry survive a throwing renderer', async () => {
+    const { manager } = await setup();
+    const { feature, states, notices } = observeSessions(manager);
+    failActiveSave();
+    assert.equal((await feature.select('B')).status, 'failed');
+    assert.equal(states.at(-1).activationPending, false);
+    assert.equal(states.at(-1).activeId, 'A');
+    const error = new Error('render');
+    feature.subscribe(state => { if (state.activeId !== 'A') throw error; });
+    const creation = await feature.create();
+    assert.deepEqual(creation, { status: 'created', selected: true, id: manager.getActiveSessionId() });
+    assert.ok(notices.includes(error));
+    assert.equal(states.at(-1).save.activeIdSaveFailed, true);
+    assert.equal(states.at(-1).changingList, false);
+    localStorage.setItem = setItem;
+    await feature.retrySave();
+    assert.equal(states.at(-1).save.activeIdSaveFailed, false);
+    assert.equal(saved(), creation.id);
+    assert.equal(stores.sessions.size, 4);
+});
+
+test('external rename, lazy count correction, solve changes and recovery update detached summaries', async () => {
+    const { manager } = await setup();
+    const { feature, states } = observeSessions(manager);
+    const original = states[0].sessions;
+    assert.deepEqual(original[1], { id: 'B', name: 'B', solveCount: 1 });
+    await manager.renameSession('B', 'Renamed');
+    assert.equal(states.at(-1).sessions[1].name, 'Renamed');
+    assert.equal(original[1].name, 'B');
+    await db.addSolve({ sessionId: 'B', id: 'peer', time: 2200, timestamp: 2 });
+    await manager.ensureSessionSolvesLoaded('B');
+    assert.equal(states.at(-1).sessions[1].solveCount, 2);
+    assert.equal(manager.getSessionById('C').solvesLoaded, false);
+    await manager.moveSolve('solve-A', 'C');
+    assert.deepEqual(states.at(-1).sessions.map(row => row.solveCount), [0, 2, 2]);
+    await db.deleteSession('A');
+    manager.addSolve(1337, 'F');
+    await manager.waitForPendingSolvePersistence();
+    assert.equal(states.at(-1).canRecover, true);
+    assert.equal(states.at(-1).save.recoverableCount, 1);
+    const recovery = feature.recover();
+    assert.equal(states.at(-1).replacing, true);
+    assert.deepEqual(await recovery, { status: 'recovered', count: 1 });
+    const recovered = states.at(-1);
+    assert.equal(recovered.replacing, false);
+    assert.equal(recovered.save.failedCount, 0);
+    assert.equal(recovered.canRecover, false);
+    assert.deepEqual(recovered.sessions.at(-1), { id: recovered.activeId, name: 'Recovered solves', solveCount: 1 });
+    assert.equal(recovered.sessions.some(row => row.id === 'A'), false);
+});
+
+test('missing activation retains its original feedback order after dismissal and stays silent when superseded', async () => {
+    const { manager, missing } = await setup();
+    const { feature, notices } = observeSessions(manager, async () => 'Renamed');
+    await db.deleteSession('B');
+    const read = intercept('readonly');
+    const pending = feature.select('B');
+    await read.ready;
+    intercept('readwrite', { fail: true });
+    assert.equal((await feature.rename()).status, 'failed');
+    assert.match(notices.at(-1), /Could not rename/);
+    feature.dismissNotice();
+    read.finish();
+    assert.equal((await pending).status, 'unchanged');
+    assert.deepEqual(missing, ['B']);
+    assert.equal(notices.at(-1), null);
+
+    const stale = intercept('readonly');
+    const superseded = feature.select('B');
+    await stale.ready;
+    assert.equal((await feature.select('C')).status, 'changed');
+    stale.finish();
+    assert.equal((await superseded).status, 'unchanged');
+    assert.deepEqual(missing, ['B']);
+    assert.equal(notices.at(-1), null);
+    assert.equal((await feature.select('B')).status, 'unchanged');
+    assert.match(notices.at(-1), /deleted in another tab/);
 });

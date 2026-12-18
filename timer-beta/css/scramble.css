@@ -1003,6 +1003,12 @@ body.solving #btn-next-scramble {
         display: block;
     }
 
+    /* The empty host already paints the trigger background. */
+    .mobile-session-select-wrapper,
+    .mobile-session-select-wrapper.custom-select-menu .custom-select-btn {
+        min-height: 40px;
+    }
+
     .mobile-session-select-wrapper {
         display: block;
         position: relative;
@@ -1042,7 +1048,6 @@ body.solving #btn-next-scramble {
         position: relative;
         z-index: 1;
         width: 100%;
-        min-height: 40px;
         padding: 0 14px;
         border-radius: 999px;
         background: transparent;
@@ -1081,6 +1086,20 @@ body.solving #btn-next-scramble {
     .mobile-session-select-wrapper.custom-select-menu .custom-select-btn:focus-visible {
         outline: none;
         box-shadow: none;
+    }
+
+    /* Open dropdowns explicitly restore visibility on descendants. Fade
+       the dropdown itself, including the nested puzzle subset panel. */
+    #mobile-session-select-menu.open .custom-select-dropdown,
+    #scramble-type-menu-mobile.open .scramble-type-dropdown {
+        transition: opacity var(--transition-base), transform var(--transition-fast), visibility var(--transition-fast);
+    }
+
+    body.solving #mobile-session-select-menu.open .custom-select-dropdown,
+    body.solving #scramble-type-menu-mobile.open .scramble-type-dropdown {
+        opacity: 0;
+        visibility: hidden;
+        transition: opacity var(--transition-base), visibility 0s linear 0.3s;
     }
 
     body.solving .mobile-session-select-wrapper.custom-select-menu,

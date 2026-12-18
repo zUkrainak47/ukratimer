@@ -1,3 +1,4 @@
+import { createInteractionPolicy } from '../src/app/interactions.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -12,10 +13,7 @@ const optionsSource = source.slice(
     source.indexOf('function getDistributionOptionsForContext('),
     source.indexOf('async function showScopedTimeDistribution()'),
 );
-const timerIdleSource = source.slice(
-    source.indexOf('function canOpenSettingsPanel()'),
-    source.indexOf('function toggleDeltaDisplayShortcut()'),
-);
+
 
 function createDistributionHarness() {
     let finishImport;
@@ -37,7 +35,9 @@ function createDistributionHarness() {
             sourceContext: { label: state.source, times: solves.map((solve) => solve[state.source]) },
         }),
     });
-    vm.runInContext(timerIdleSource + optionsSource + distributionSource, context);
+    context.interactions = createInteractionPolicy(context.timer.getState);
+    context.canUseAppControls = context.interactions.allowed;
+    vm.runInContext(optionsSource + distributionSource, context);
     return {
         state,
         shown,
@@ -94,7 +94,9 @@ function createDelayedDialogHarness() {
         getEl: () => node,
         window: { requestAnimationFrame: (callback) => callback() },
     });
-    vm.runInContext(timerIdleSource + dailyOpenSource, context);
+    context.interactions = createInteractionPolicy(context.timer.getState);
+    context.canUseAppControls = context.interactions.allowed;
+    vm.runInContext(dailyOpenSource, context);
     return {
         state,
         open: () => context.showDailyStreakModal(),

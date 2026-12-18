@@ -693,6 +693,11 @@ export function setScrambleType(type) {
 export function getTrainerCaseSelection(id) { return selections.get(id); }
 export function setTrainerCaseSelection(id, ids) { return selections.set(id, ids); }
 
+// Invalidate foreground publication only. Worker pools and queue fills stay live.
+export function cancelPendingScramble() {
+    _scrambleRequestRevision += 1;
+}
+
 export async function getScramble() {
     const type = _scrambleType;
     const requestRevision = ++_scrambleRequestRevision;
