@@ -278,6 +278,10 @@ for (const [width, height] of [
           await options[0].focus();
           await page.keyboard.down('Space');
           await state(page, 'ready');
+          const inertMenus = page.locator(
+            '#session-select-menu[inert], #mobile-session-select-menu[inert]',
+          );
+          await expect(inertMenus).toHaveCount(2);
           for (const option of options) expect((await visibility(option)).hit).toBe(false);
           await page.keyboard.up('Space');
           await state(page, 'running');
@@ -294,6 +298,7 @@ for (const [width, height] of [
           await expect(page.locator('#session-notice')).toHaveCount(0);
           await state(page, 'running');
           await stop(page);
+          await expect(inertMenus).toHaveCount(0);
           await expect(trigger).toHaveAttribute('aria-expanded', 'true');
           for (const option of options)
             await expect.poll(() => visibility(option)).toMatchObject({ opacity: 1, hit: true });
@@ -553,4 +558,27 @@ test('interrupted Next after an initial failure leaves Retry usable without repl
   await reply(3, fresh);
   await reply(2, stale);
   await expect(text).toHaveText(fresh);
+});
+
+test('visible session options keep their hit areas and reject selection during a solve', async ({
+  app: page,
+}) => {
+  await settings(page, { hideUIWhileSolving: false });
+  await page.locator('#btn-new-session').click();
+  const trigger = page.locator('#btn-session-select');
+  await expect(trigger).toContainText('Session 2');
+  await ready(page);
+  await trigger.click();
+  const option = page.locator('#session-select-dropdown [role=option]').first();
+  await start(page);
+  await expect.poll(() => visibility(option)).toMatchObject({ opacity: 1, hit: true });
+  await option.click();
+  await state(page, 'running');
+  await expect(option).not.toBeFocused();
+  await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+  await expect(trigger).toContainText('Session 2');
+  await expect(page.locator('#session-notice')).toHaveCount(0);
+  await stop(page);
+  await option.click();
+  await expect(trigger).toContainText('Session 1 (0)');
 });

@@ -5,6 +5,7 @@ import { TYPE_PUZZLES, SUBSET_MENU_ORDER } from '../src/domain/scrambles.ts';
 import { timer, State as TimerState } from './timer.js';
 import { cancelPendingScramble, SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, retrySolveScramble, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getTrainerCaseSelection, setTrainerCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js';
 import { trainers as CASE_TRAINER_CONFIGS, SCRAMBLE_TYPE_TRAINERS } from '../src/domain/trainers.ts';
+import { mountSessionControls } from '../src/features/sessions/mount.ts';
 import { createSessions } from '../src/features/sessions/sessions.ts';
 import { sessionManager } from './session.js';
 import { settings, DEFAULTS, THEME_OPTIONS, THEME_COLOR_SECTIONS, THEME_DEFAULT_ID, THEME_OLED_ID, THEME_CUSTOM_IDS, SETTING_SCOPE_GLOBAL, SETTING_SCOPE_SESSION, SESSION_SCOPABLE_SETTING_KEYS, AUTO_EXPORT_EVERY_100_SOLVES_NEVER, AUTO_EXPORT_EVERY_100_SOLVES_REMIND, AUTO_EXPORT_EVERY_100_SOLVES_GOOGLE_DRIVE, AUTO_EXPORT_EVERY_100_SOLVES_FILE, composeThemeColor, decomposeThemeColor, getLinkedSessionScopeKeys, getThemePresetColors, isCustomThemeId, isInspectionTimeEnabled, normalizeAutoExportEvery100Solves } from './settings.js';
@@ -261,6 +262,7 @@ let scrambleCopyTimeout = null;
 let isSearchActive = false;
 /** @type {import('../src/features/sessions/sessions.ts').Sessions} */
 let sessions;
+let disposeSessionControls;
 let searchFilters = { text: '', indexMin: '', indexMax: '', timeMin: '', timeMax: '' };
 let selectedSolveIds = new Set();
 let lastSelectedSolveIndex = -1;
@@ -801,6 +803,7 @@ function showBuildPanel() {
 
 window.addEventListener('pagehide', (event) => {
     if (event.persisted) return;
+    disposeSessionControls?.();
     sessions?.dispose();
     updates.dispose();
     void buildPanel?.then(dispose => dispose?.());
@@ -4334,10 +4337,6 @@ function hideMobileScrambleActions() {
     getEl('scramble-container')?.classList.remove('scramble-actions-visible');
 }
 
-function getSessionSelects() {
-    return Array.from(document.querySelectorAll('#session-select, #mobile-session-select'));
-}
-
 function getLayoutRect(el) {
     if (!el) return null;
 
@@ -6513,9 +6512,14 @@ async function init() {
         void loadNewScramble();
     }
     initInteractionGuards();
-    initModal(canUseAppControls);
+    initModal(canUseAppControls, closeCustomSelectMenus);
     setModalRetryHandler(retrySolveFromDetail);
     initSessions();
+    disposeSessionControls = mountSessionControls(sessions, {
+        allowed: canUseAppControls,
+        toggle: toggleCustomSelectMenu,
+        close: closeCustomSelectMenus,
+    });
     initSaveRecoveryNotice();
     _dailyStreakModalInitOptions = {
         requestHistoryState: pushHistoryState,
@@ -6524,6 +6528,9 @@ async function init() {
     setModalStatNavigator(openShortcutStatDetail);
     initShortcutTooltips();
     syncModalStatNavigation();
+    // Session startup has finished. Input wiring below runs synchronously.
+    getEl('app-layout').inert = false;
+    getEl('btn-settings').inert = false;
     timer.init(
         document.getElementById('timer-display'),
         [
@@ -6698,7 +6705,6 @@ async function init() {
 
     // Init UI
     initCustomSelectMenus();
-    initSessionControls();
     rebuildStatsCache();
     refreshHardwareInputStatus();
     refreshUI();
@@ -7670,7 +7676,17 @@ function syncCustomSelectOverflowState() {
     getEl('stats-panel')?.classList.toggle('custom-select-open', hasOpenCustomSelect);
 }
 
-function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, ariaLabel, onChoose }) {
+function toggleCustomSelectMenu(menuEl, buttonEl) {
+    const shouldOpen = !menuEl.classList.contains('open');
+    closeScrambleTypeMenus();
+    closeCustomSelectMenus();
+    if (!shouldOpen || buttonEl.disabled) return;
+    menuEl.classList.add('open');
+    buttonEl.setAttribute('aria-expanded', 'true');
+    syncCustomSelectOverflowState();
+}
+
+function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, ariaLabel }) {
     const selectEl = getEl(selectId);
     const menuEl = getEl(menuId);
     const buttonEl = getEl(buttonId);
@@ -7714,13 +7730,7 @@ function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, aria
 
     buttonEl.addEventListener('click', (event) => {
         event.stopPropagation();
-        const shouldOpen = !menuEl.classList.contains('open');
-        closeScrambleTypeMenus();
-        closeCustomSelectMenus();
-        if (!shouldOpen || buttonEl.disabled) return;
-        menuEl.classList.add('open');
-        buttonEl.setAttribute('aria-expanded', 'true');
-        syncCustomSelectOverflowState();
+        toggleCustomSelectMenu(menuEl, buttonEl);
     });
 
     dropdownEl.addEventListener('click', (event) => {
@@ -7732,42 +7742,22 @@ function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, aria
         const nextValue = optionButton.dataset.value || '';
         closeCustomSelectMenus();
 
-        if (selectEl.value !== nextValue || onChoose) {
+        if (selectEl.value !== nextValue) {
             selectEl.value = nextValue;
             selectEl.dispatchEvent(new Event('change', { bubbles: true }));
         } else {
             sync();
         }
 
-        // A controlled selection may keep the clicked option in the closed menu.
-        optionButton.blur();
         buttonEl.blur();
     });
 
-    selectEl.addEventListener('change', onChoose ? () => onChoose(selectEl) : sync);
+    selectEl.addEventListener('change', sync);
     customSelectControllers.set(selectId, { sync });
     sync();
 }
 
 function initCustomSelectMenus() {
-    registerCustomSelectMenu({
-        selectId: 'mobile-session-select',
-        menuId: 'mobile-session-select-menu',
-        buttonId: 'btn-mobile-session-select',
-        dropdownId: 'mobile-session-select-dropdown',
-        ariaLabel: 'Session',
-        onChoose: chooseSession,
-    });
-
-    registerCustomSelectMenu({
-        selectId: 'session-select',
-        menuId: 'session-select-menu',
-        buttonId: 'btn-session-select',
-        dropdownId: 'session-select-dropdown',
-        ariaLabel: 'Session',
-        onChoose: chooseSession,
-    });
-
     registerCustomSelectMenu({
         selectId: 'stats-filter-select',
         menuId: 'stats-filter-menu',
@@ -13889,53 +13879,6 @@ function renderSolvesTable(solves, stats) {
     };
 }
 
-// ──── Session Controls ────
-function chooseSession(select) {
-    const requested = select.value;
-    select.value = sessions.snapshot().activeId;
-    void sessions.select(requested);
-}
-
-function initSessionControls() {
-    const selects = getSessionSelects();
-    const create = getEl('btn-new-session');
-    const rename = getEl('btn-rename-session');
-    const remove = getEl('btn-delete-session');
-    create.onclick = () => sessions.create();
-    rename.onclick = () => sessions.rename();
-    remove.onclick = () => sessions.remove();
-
-    let previous;
-    sessions.subscribe(state => {
-        create.disabled = !state.canCreate;
-        rename.disabled = !state.canRename;
-        remove.disabled = !state.canDelete;
-        const changed = previous?.sessions !== state.sessions || previous.activeId !== state.activeId;
-        for (const select of selects) {
-            select.disabled = !state.canSelect;
-            const button = getEl(`btn-${select.id}`);
-            button.disabled = !state.canSelect;
-            button.setAttribute('aria-busy', String(state.activationPending));
-            if (!changed) continue;
-            select.replaceChildren(sessionOptions(state.sessions));
-            select.value = state.activeId;
-            syncCustomSelectMenu(select.id);
-        }
-        previous = state;
-    });
-}
-
-function sessionOptions(rows) {
-    const options = document.createDocumentFragment();
-    for (const session of rows) {
-        const option = document.createElement('option');
-        option.value = session.id;
-        option.textContent = `${session.name} (${session.solveCount})`;
-        options.appendChild(option);
-    }
-    return options;
-}
-
 function initBattleControls() {
     const overlay = getEl('battle-overlay');
     const createOverlay = getEl('battle-create-overlay');
@@ -14829,7 +14772,9 @@ function syncSearchBulkMoveOptions({ sessions, activeId }) {
     const prompt = new Option('Move to...', '');
     prompt.hidden = true;
     prompt.disabled = true;
-    moveSelect.replaceChildren(prompt, sessionOptions(destinations));
+    moveSelect.replaceChildren(prompt, ...destinations.map(session =>
+        new Option(`${session.name} (${session.solveCount})`, session.id)
+    ));
     moveSelect.value = destinations.some(session => session.id === previousValue) ? previousValue : '';
     updateSearchBulkActionUI();
     syncCustomSelectMenu('search-bulk-move-select');

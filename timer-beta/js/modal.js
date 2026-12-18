@@ -683,7 +683,7 @@ export function armModalGhostClickGuard(point = null) {
 
 let canInteract = () => true;
 
-export function initModal(allowed) {
+export function initModal(allowed, closeCustomSelectMenus) {
     canInteract = allowed;
     _overlay = document.getElementById('modal-overlay');
     _secondaryLayer = document.getElementById('modal-secondary-layer');
@@ -898,11 +898,7 @@ export function initModal(allowed) {
             if (buttonEl.disabled) return;
 
             const shouldOpen = !menuEl?.classList.contains('open');
-            closeMoveSessionMenus();
-            document.querySelectorAll('.custom-select-menu').forEach((customMenuEl) => {
-                customMenuEl.classList.remove('open');
-                customMenuEl.querySelector('.custom-select-btn')?.setAttribute('aria-expanded', 'false');
-            });
+            closeCustomSelectMenus();
             setMoveSessionMenuState(menuEl, buttonEl, shouldOpen);
         });
     });

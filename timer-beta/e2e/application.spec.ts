@@ -39,7 +39,7 @@ test('csTimer file download and rewrite restore the solve', async ({ app: page }
   await Promise.all([page.waitForEvent('load'), page.locator('#confirm-btn-ok').click()]);
   await ready(page);
   await expect(page.locator('#solve-count')).toContainText('1/1');
-  await expect(page.locator('#session-select option')).toHaveCount(1);
+  await expect(page.locator('#session-select-dropdown [role=option]')).toHaveCount(1);
 });
 for (const [width, height] of [
   [390, 844],

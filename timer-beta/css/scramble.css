@@ -1003,6 +1003,12 @@ body.solving #btn-next-scramble {
         display: block;
     }
 
+    /* The empty host already paints the trigger background. */
+    .mobile-session-select-wrapper,
+    .mobile-session-select-wrapper.custom-select-menu .custom-select-btn {
+        min-height: 40px;
+    }
+
     .mobile-session-select-wrapper {
         display: block;
         position: relative;
@@ -1042,7 +1048,6 @@ body.solving #btn-next-scramble {
         position: relative;
         z-index: 1;
         width: 100%;
-        min-height: 40px;
         padding: 0 14px;
         border-radius: 999px;
         background: transparent;

@@ -7,12 +7,12 @@ The beta is a static application at `/timer-beta/`. Its entry is still `index.ht
 | Owner | Responsibility |
 | --- | --- |
 | `src/domain` | Puzzle types and inference, trainer identities, selection validation, solve read models, settings scopes. No browser, component or application dependencies. |
-| `src/features/sessions` | Framework-independent session commands and one shared projection for controls, search destinations and save recovery. |
+| `src/features/sessions` | Framework-independent session commands and projection, Svelte selectors and actions. Search destinations and save recovery subscribe separately. |
 | `src/features/trainers` | Saved selection factory, catalogue loading and generator selection, stats reads, dialog lifecycle, Svelte views and diagram rendering. |
 | `src/infrastructure` | csTimer masks, metadata fingerprints and validation of replies to the classic worker. |
 | `src/app/updates.ts` | Browser registration, worker messaging and release HTML verification. |
 | `src/features/updates` | One update monitor per document, manual checks and the lazy Changelog build panel. |
-| `js/app.js` | Existing startup, history, timer UI, solve details, settings, legacy session rendering, session change consequences and battle coordination. Wires the trainer ports in `initTrainerCasesModal`. |
+| `js/app.js` | Existing startup, history, timer UI, solve details, settings, shared menus, session change consequences and battle coordination. Wires the trainer ports in `initTrainerCasesModal`. |
 | `js/scramble.js` | Worker pools, scramble history, queue persistence, retry and foreground request revisions. |
 | `js/session.js`, `js/db.js`, `js/storage*.js` | Session mutation, pending writes, IndexedDB chunk storage, recovery, imports and exports. |
 
@@ -68,7 +68,19 @@ After manager startup, `initSessions` in `js/app.js` creates one [session featur
 - **Attribute missing sessions.** The manager echoes the optional command number as a second argument to `sessionMissing` for selection, rename and deletion (including replacement reads). The original detail and boolean results are unchanged. Session ID alone cannot distinguish overlapping requests. An untagged warning from a lazy read or settings write can fill an empty notice but cannot replace a visible feature error. Missing sessions with recoverable solves use the shared save notice.
 - **Lifetime.** A view unsubscribes when removed. Non-persisted page hide calls `dispose()`, releasing manager and view subscriptions and invalidating dialogs and feedback. Already issued storage work stays with the manager. A page retained for Back/Forward keeps the feature alive.
 
-Both native selects and the shared custom dropdown controller remain in place. Session names and IDs are assigned as literal DOM text and values. The shared rename prompt saves on OK, Escape or × and discards on Cancel or Back. In desktop Chromium, closing the prompt or choosing an option can leave focus on the document body. Back with a history entry left the open dropdown in place and Escape closed it. These are baseline observations. Phase 2A.2b can replace the session renderer and its event bindings while consuming the same feature and preserving the independent search and recovery subscribers.
+### Session control presentation (Phase 2A.2b)
+
+- [mount.ts](src/features/sessions/mount.ts) mounts two [SessionSelector](src/features/sessions/SessionSelector.svelte) instances and [SessionActions](src/features/sessions/SessionActions.svelte) synchronously after `initSessions` and before tooltip setup. Svelte's `$sessions` subscriptions consume the same feature directly and unsubscribe on unmount. Non-persisted page hide disposes the views before the feature. Both selectors stay mounted across breakpoints and cached page hides.
+- The views render literal names and counts, committed selection, pending status and control availability. Keying by session ID preserves option nodes and scroll position across updates. Choosing always calls `select`, including a pending reselect, and blurs the retained option and trigger. Actions call `create`, `rename` and `remove`. Validation, feedback, prompt ownership and persistence stay on the existing paths.
+- Keep the two permanent `.custom-select-menu` hosts and their timer exclusions in HTML. The shell captures them **before** mounting for solve-time inertness. Visible controls retain hit areas under the shared input guards. The injected interaction predicate and feature guards read live eligibility. No timer ticks drive rendering.
+- The shared DOM contract is authoritative. The shell's toggle and close functions synchronize `.open`, `aria-expanded`, competing menus and panel overflow. Solve-detail move menus call the same close function. Svelte initializes the expanded attribute once and retains the dropdown through CSS transitions. Stats and Search still use native selects with generic controllers. Keyboard routing, Alt navigation, history, shared dialogs and session-change effects stay in the shell.
+- In desktop Chromium, Escape closes the list with trigger focus and Back can leave it open. Choosing an option or closing rename can leave focus on the body. Rename accepts OK, Enter, Escape, × and a valid backdrop click. Cancel and Back discard edits.
+
+### Startup presentation (Phase 2A.2b.1)
+
+- HTML starts with `data-mobile-panel="timer"` on the body, matching the active tab. The existing `(max-width: 1100px), (pointer: coarse)` CSS selects the mobile layout even if the entry script is delayed or the viewport changes during hydration. Without the panel value, Stats and Trend shared a grid area over the timer. Keep `initMobilePanels` in normal startup. Its first sync reads the current viewport, clears the attribute on desktop and owns subsequent navigation and media changes.
+- The empty Svelte hosts share sizing rules with the triggers (30 px desktop, 36 px compact Stats, 40 px mobile Timer). The shell shows a pending time until `timer.init` supplies the idle display. The app layout and Settings are inert until session startup succeeds and synchronous input wiring begins. Storage errors remain outside the inert layout. Module load failure exposes the reconnect guidance inside it.
+- A guarded read of the global OLED preference supplies the initial canvas, elevated surface, tab surface and theme color. Settings remains authoritative for full colors, fonts and session overrides. The final timer position still accounts for the actual scramble and controls. No startup code activates a session, hydrates extra data or installs a second viewport listener.
 
 ### Active-solve interaction safety (Phase 2A.2a.1)
 

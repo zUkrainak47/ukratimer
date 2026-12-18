@@ -980,9 +980,14 @@
     display: none;
 }
 
+/* Reserve the trigger height while the session host awaits its Svelte view. */
+.session-select-wrapper,
+.custom-select-btn {
+    min-height: 30px;
+}
+
 .custom-select-btn {
     width: 100%;
-    min-height: 30px;
     min-width: 0;
     max-width: 100%;
     display: grid;
@@ -1642,8 +1647,12 @@
         border-radius: 12px;
     }
 
+    .session-select-wrapper,
     #session-bar .custom-select-btn {
         height: 36px;
+    }
+
+    #session-bar .custom-select-btn {
         border-radius: 12px;
     }
 
@@ -1890,9 +1899,5 @@
 
     #session-bar {
         align-items: stretch;
-    }
-
-    #session-bar .custom-select-btn {
-        height: 36px;
     }
 }
