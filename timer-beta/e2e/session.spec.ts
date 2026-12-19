@@ -230,6 +230,35 @@ test('replacement read failure precedes deletion, failed preference after commit
 
 test.describe('touch', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test('floating mobile solve destination stays accessible through resize and Escape', async ({
+    app: page,
+  }) => {
+    const first = await selectedSessionId(page);
+    const stats = page.locator('.mobile-panel-tab[data-mobile-panel=stats]');
+    await stats.tap();
+    await create(page, 2);
+    await page.locator('.mobile-panel-tab[data-mobile-panel=timer]').tap();
+    await ready(page);
+    await start(page);
+    await stop(page);
+    await stats.tap();
+    await page.locator('#solves-tbody .solve-time-cell').first().tap();
+    const move = page.locator('#modal-mobile-session-btn');
+    const target = page.locator('.floating-move-session-dropdown.open [role=option]');
+    await move.tap();
+    await expect(target).toHaveAttribute('data-session-id', first);
+    await expect(target).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 393, height: 852 });
+    await expect(target).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    await expect(move).toHaveAttribute('aria-expanded', 'false');
+    await move.tap();
+    await target.tap();
+    await expect(page.locator('#session-select-dropdown [role=option]').first()).toHaveText(
+      'Session 1 (1)',
+    );
+  });
+
   test('mobile selection and inspection keep the committed session through a delayed read', async ({
     app: page,
   }) => {
@@ -629,6 +658,9 @@ test('search blocks session deletion and tracks counts through bulk move and del
   await destinations.click();
   await expect(page.locator('#btn-session-select')).toContainText('Session 2 (0)');
   await expect(destinations).toHaveText(['Session 1 (1)']);
+  await expect(page.locator('#search-bulk-move-select')).toHaveValue('');
+  await expect(page.locator('#btn-search-bulk-move')).toContainText('Move to...');
+  await expect(destinations).toHaveAttribute('aria-selected', 'false');
   await page.keyboard.press('Alt+ArrowUp');
   await expect(page.locator('#btn-mobile-session-select')).toContainText('Session 1 (1)');
   await expect(destinations).toHaveText(['Session 2 (0)']);
@@ -934,6 +966,15 @@ test('duplicate labels keep distinct committed IDs and solve-detail move destina
   await move.click();
   const target = page.locator('.floating-move-session-dropdown.open [role=option]');
   await expect(target).toHaveAttribute('data-session-id', second);
+  await expect(target).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  await expect(move).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#modal-overlay')).toHaveClass(/active/);
+  await move.click();
+  await page.locator('#modal-title').click();
+  await expect(target).toHaveCount(0);
+  await expect(move).toHaveAttribute('aria-expanded', 'false');
+  await move.click();
   await target.click();
   await expect(move).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#session-select-dropdown [role=option]')).toHaveText([

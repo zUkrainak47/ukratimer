@@ -2,6 +2,8 @@
 
 The beta is a static application at `/timer-beta/`. Its entry is still `index.html` and `js/app.js`. Vite serves TypeScript, Svelte 5 and the existing browser modules together. This keeps hardware, timing, statistics, database recovery and vendor algorithms on the same implementations as the regular application where they were previously shared by design.
 
+This file describes implemented ownership and behavior. See the [roadmap](REFACTOR_ROADMAP.md#phase-2b-current-work) for acceptance status and the [Phase 2B plan](PHASE_2B.md) for proposed changes and their rationale.
+
 ## Dependencies and lifetimes
 
 | Owner | Responsibility |
@@ -10,9 +12,11 @@ The beta is a static application at `/timer-beta/`. Its entry is still `index.ht
 | `src/features/sessions` | Framework-independent session commands and projection, Svelte selectors and actions. Search destinations and save recovery subscribe separately. |
 | `src/features/trainers` | Saved selection factory, catalogue loading and generator selection, stats reads, dialog lifecycle, Svelte views and diagram rendering. |
 | `src/infrastructure` | csTimer masks, metadata fingerprints and validation of replies to the classic worker. |
+| `src/app/menus.ts` | Dropdown exclusion, shared dismissal and panel overflow. Binds Stats and Search through `src/infrastructure/customSelect.ts`. |
+| `src/features/scramble` | Puzzle and subset presentation, positioning, input and ownership of delayed menu work. |
 | `src/app/updates.ts` | Browser registration, worker messaging and release HTML verification. |
 | `src/features/updates` | One update monitor per document, manual checks and the lazy Changelog build panel. |
-| `js/app.js` | Existing startup, history, timer UI, solve details, settings, shared menus, session change consequences and battle coordination. Wires the trainer ports in `initTrainerCasesModal`. |
+| `js/app.js` | Existing startup, history, timer UI, solve details, settings, menu construction and feature wiring, session change consequences and battle coordination. Wires the trainer ports in `initTrainerCasesModal`. |
 | `js/scramble.js` | Worker pools, scramble history, queue persistence, retry and foreground request revisions. |
 | `js/session.js`, `js/db.js`, `js/storage*.js` | Session mutation, pending writes, IndexedDB chunk storage, recovery, imports and exports. |
 
@@ -73,8 +77,16 @@ After manager startup, `initSessions` in `js/app.js` creates one [session featur
 - [mount.ts](src/features/sessions/mount.ts) mounts two [SessionSelector](src/features/sessions/SessionSelector.svelte) instances and [SessionActions](src/features/sessions/SessionActions.svelte) synchronously after `initSessions` and before tooltip setup. Svelte's `$sessions` subscriptions consume the same feature directly and unsubscribe on unmount. Non-persisted page hide disposes the views before the feature. Both selectors stay mounted across breakpoints and cached page hides.
 - The views render literal names and counts, committed selection, pending status and control availability. Keying by session ID preserves option nodes and scroll position across updates. Choosing always calls `select`, including a pending reselect, and blurs the retained option and trigger. Actions call `create`, `rename` and `remove`. Validation, feedback, prompt ownership and persistence stay on the existing paths.
 - Keep the two permanent `.custom-select-menu` hosts and their timer exclusions in HTML. The shell captures them **before** mounting for solve-time inertness. Visible controls retain hit areas under the shared input guards. The injected interaction predicate and feature guards read live eligibility. No timer ticks drive rendering.
-- The shared DOM contract is authoritative. The shell's toggle and close functions synchronize `.open`, `aria-expanded`, competing menus and panel overflow. Solve-detail move menus call the same close function. Svelte initializes the expanded attribute once and retains the dropdown through CSS transitions. Stats and Search still use native selects with generic controllers. Keyboard routing, Alt navigation, history, shared dialogs and session-change effects stay in the shell.
+- Both selectors receive the same narrow `SessionMenus` operations from [shared coordination](#dropdowns-and-puzzle-selection-phase-2b1). Svelte initializes the expanded attribute once and retains the dropdown through CSS transitions. Keyboard routing, Alt navigation, history, shared dialogs and session-change effects stay in the shell.
 - In desktop Chromium, Escape closes the list with trigger focus and Back can leave it open. Choosing an option or closing rename can leave focus on the body. Rename accepts OK, Enter, Escape, × and a valid backdrop click. Cancel and Back discard edits.
+
+### Dropdowns and puzzle selection (Phase 2B.1)
+
+- [createMenus](src/app/menus.ts) reads openness from the permanent roots. Keep `.open`, `aria-expanded`, subset classes and datasets, and the two panels' `custom-select-open` classes synchronized. There is no separate open-menu store. `selects.close()` dismisses custom selects and the floating solve destination. `puzzleMenus.close()` dismisses puzzle surfaces alone. Use `closeAll()` for competing openings and shared shortcuts. The modal still owns its relocated dropdown, geometry and first Escape. A pointer inside that dropdown counts as inside a select.
+- [bindCustomSelect](src/infrastructure/customSelect.ts) projects native options in order, omits hidden rows and retains disabled rows. A hidden selection can supply the trigger label. A changed value emits one bubbling native change. Reselecting just synchronizes. Stats owns settings and custom duration focus. Search rebuilds destinations from its Sessions subscription and resets the disabled, hidden placeholder. Call `syncFilter()` or `syncDestinations()` after external changes.
+- [createPuzzleMenus](src/features/scramble/puzzleMenu.ts) populates both roots before session initialization finishes. The [view](src/features/scramble/puzzleMenuView.ts) derives order, parent puzzles, labels and counts from domain definitions and the trainer selection reader. Committed changes update checks and labels in place. [Positioning](src/features/scramble/puzzleMenuPosition.ts) uses the visual viewport, Zen edge and subset anchor. Reveal the active puzzle on open. Focus between pointerdown and click may reveal a subset but must leave the main list under the pointer. Coarse main choices with subsets keep them available. Other choices close.
+- [Selection](src/features/scramble/puzzleSelection.ts) captures the live interaction policy and a presentation revision. Close, replacement, a new preview or choice, and disposal expire old presentation. Check both owners after persistence and again after the draw before moving the menu. A dismissed choice can still commit and require one draw. Keep the menu revision out of the session manager's persistence and compensation checks. Timer interruption still expires the interaction capture and the shell's puzzle and foreground requests. The shell separately synchronizes preview styling, battle creation and trainer Stats.
+- Install listeners in startup order. Capture timer roots before Svelte mounts, wire modal and timer before shared Escape, then register native adapters and capture-phase outside dismissal. Bind puzzle and viewport listeners with scramble controls and install puzzle outside dismissal there. Preserve the existing timer guards, inert transitions and shortcut priority. Cached pagehide leaves everything live. Final pagehide unmounts session views while close still works, then disposes shared and puzzle owners, aborting their listeners and invalidating pending presentation.
 
 ### Startup presentation (Phase 2A.2b.1)
 

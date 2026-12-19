@@ -1,7 +1,9 @@
 import { allowsAppInteraction, createInteractionPolicy } from '../src/app/interactions.ts';
 import { browserUpdates } from '../src/app/updates.ts';
 import { createTrainerDialog } from '../src/features/trainers/dialog.ts';
-import { TYPE_PUZZLES, SUBSET_MENU_ORDER } from '../src/domain/scrambles.ts';
+import { createMenus } from '../src/app/menus.ts';
+import { createPuzzleMenus } from '../src/features/scramble/puzzleMenu.ts';
+import { puzzleFor, scrambleMeta } from '../src/features/scramble/puzzleMenuView.ts';
 import { timer, State as TimerState } from './timer.js';
 import { cancelPendingScramble, SCRAMBLE_TYPE_OPTIONS, generateScrambleBatchForType, generateScrambleForType, getScramble, getCurrentScramble, getCurrentScrambleType, getCurrentTrainerCase, retrySolveScramble, getPrevScramble, getNextScramble, getSelectedScrambleType, setCurrentScramble, setScrambleType, getTrainerCaseSelection, setTrainerCaseSelection, isCurrentScrambleManual, isScrambleTypeInitializingSolver, hasPrevScramble, isViewingPreviousScramble, preloadScrambleEngines } from './scramble.js';
 import { trainers as CASE_TRAINER_CONFIGS, SCRAMBLE_TYPE_TRAINERS } from '../src/domain/trainers.ts';
@@ -804,6 +806,8 @@ function showBuildPanel() {
 window.addEventListener('pagehide', (event) => {
     if (event.persisted) return;
     disposeSessionControls?.();
+    menus.dispose();
+    puzzleMenus.dispose();
     sessions?.dispose();
     updates.dispose();
     void buildPanel?.then(dispose => dispose?.());
@@ -1850,7 +1854,6 @@ let solvesTableTextMeasureContext = null;
 let phaseSourceTimeColumnWidthRevision = 0;
 const phaseSourceTimeColumnWidthCache = new Map();
 const domCache = new Map();
-const customSelectControllers = new Map();
 const viewportLayoutState = {
     timerTransform: null,
     scrambleTransform: null,
@@ -2336,7 +2339,7 @@ function setBattleManagedControlsLocked(locked) {
     syncScrambleNavigationButtons({ locked });
     performBattleManagedControlLockVisuals(locked);
     if (locked) {
-        closeScrambleTypeMenus();
+        puzzleMenus.close();
     }
 }
 
@@ -2993,7 +2996,7 @@ function renderBattleRows(targetId, rows = [], emptyMessage = 'Join a room to st
 
 function getBattleRoundTitle(state = battleManager.getState()) {
     const scrambleType = state.scrambleType || '333';
-    return `${getScrambleTypeButtonDescription(scrambleType)} - Round ${Math.max(1, state.currentRoundId || 1)}`;
+    return `${scrambleMeta(scrambleType).menuLabel} - Round ${Math.max(1, state.currentRoundId || 1)}`;
 }
 
 function normalizeBattleRoomId(value) {
@@ -3331,7 +3334,7 @@ function renderBattlePreviewPanel(state = battleManager.getState()) {
 function syncBattleScrambleType(type = battleManager.getScrambleType()) {
     const nextType = String(type ?? '333').trim().toLowerCase() || '333';
     setScrambleType(nextType);
-    syncScrambleTypeMenus(nextType);
+    syncScrambleTypeControls(nextType);
 }
 
 function getBattleSelectedType() {
@@ -3427,7 +3430,7 @@ async function restoreAfterBattle() {
         const restoreType = battleRestoreScrambleType;
         battleRestoreScrambleType = null;
         setScrambleType(restoreType);
-        syncScrambleTypeMenus(restoreType);
+        syncScrambleTypeControls(restoreType);
     }
 
     syncBattleAuxButtons();
@@ -6420,7 +6423,7 @@ function initTrainerCasesModal() {
     });
     const button = getEl('btn-trainer-stats');
     button?.addEventListener('click', () => {
-        closeScrambleTypeMenus();
+        puzzleMenus.close();
         hideShortcutTooltip();
         void trainerDialog.open(button.dataset.trainerId, button, 'stats');
     });
@@ -6492,7 +6495,7 @@ async function init() {
     initCubeDisplay(document.getElementById('cube-canvas'));
     initScramblePreviewModal();
     initTrainerCasesModal();
-    populateScrambleTypeMenus();
+    puzzleMenus.populate();
     void preloadScrambleEngines();
     try {
         await sessionInitPromise;
@@ -6512,14 +6515,10 @@ async function init() {
         void loadNewScramble();
     }
     initInteractionGuards();
-    initModal(canUseAppControls, closeCustomSelectMenus);
+    initModal(canUseAppControls, menus.closeAll);
     setModalRetryHandler(retrySolveFromDetail);
     initSessions();
-    disposeSessionControls = mountSessionControls(sessions, {
-        allowed: canUseAppControls,
-        toggle: toggleCustomSelectMenu,
-        close: closeCustomSelectMenus,
-    });
+    disposeSessionControls = mountSessionControls(sessions, menus.selects);
     initSaveRecoveryNotice();
     _dailyStreakModalInitOptions = {
         requestHistoryState: pushHistoryState,
@@ -6545,7 +6544,7 @@ async function init() {
         return battleManager.getStartBlockReason();
     });
     initGraph(document.getElementById('graph-canvas'));
-    syncScrambleTypeMenus();
+    syncScrambleTypeControls();
     initBattleControls();
 
     // Wire events
@@ -6704,7 +6703,7 @@ async function init() {
     });
 
     // Init UI
-    initCustomSelectMenus();
+    menus.listen();
     rebuildStatsCache();
     refreshHardwareInputStatus();
     refreshUI();
@@ -7305,495 +7304,33 @@ function initCameraBackgroundToggleButton() {
 }
 
 // ──── Scramble ────
-const SCRAMBLE_SUBSET_PARENT_BY_TYPE = new Map(Object.entries(TYPE_PUZZLES));
-const SCRAMBLE_SUBSET_OPTIONS_BY_PUZZLE = Object.freeze(Object.fromEntries(
-    Object.entries(SUBSET_MENU_ORDER).map(([puzzle, types]) => [puzzle, types.map(getScrambleTypeMeta)]),
-));
-const SCRAMBLE_PUZZLE_OPTIONS = Object.freeze(
-    SCRAMBLE_TYPE_OPTIONS.filter((option) => !SCRAMBLE_SUBSET_PARENT_BY_TYPE.has(option.id)),
-);
-const EMPTY_SCRAMBLE_SUBSET_OPTIONS = Object.freeze([]);
-
-function getScrambleTypeMeta(type = getSelectedScrambleType()) {
-    return SCRAMBLE_TYPE_OPTIONS.find((option) => option.id === type) || SCRAMBLE_TYPE_OPTIONS[0];
-}
-
-function getScramblePuzzleId(type = getSelectedScrambleType()) {
-    const activeType = getScrambleTypeMeta(type).id;
-    return SCRAMBLE_SUBSET_PARENT_BY_TYPE.get(activeType) || activeType;
-}
-
-function getScramblePuzzleMeta(type = getSelectedScrambleType()) {
-    const puzzleId = getScramblePuzzleId(type);
-    return SCRAMBLE_PUZZLE_OPTIONS.find((option) => option.id === puzzleId) || SCRAMBLE_PUZZLE_OPTIONS[0];
-}
-
-function getScrambleSubsetOptions(puzzleId) {
-    return SCRAMBLE_SUBSET_OPTIONS_BY_PUZZLE[puzzleId] || EMPTY_SCRAMBLE_SUBSET_OPTIONS;
-}
-
-function puzzleHasScrambleSubsets(puzzleId) {
-    return getScrambleSubsetOptions(puzzleId).length > 0;
-}
-
-function getScrambleTypeButtonLabel(type = getSelectedScrambleType()) {
-    return getScrambleTypeMeta(type).buttonLabel;
-}
-
-function getScrambleTypeButtonDescription(type = getSelectedScrambleType()) {
-    return getScrambleTypeMeta(type).menuLabel;
-}
-
-function ensureDropdownScrollContainer(dropdownEl, className) {
-    if (!(dropdownEl instanceof HTMLElement)) return null;
-
-    let scrollEl = Array.from(dropdownEl.children).find((child) => child.classList.contains(className));
-
-    if (!(scrollEl instanceof HTMLElement)) {
-        scrollEl = document.createElement('div');
-        scrollEl.className = className;
-        scrollEl.append(...Array.from(dropdownEl.childNodes));
-        dropdownEl.replaceChildren(scrollEl);
-    }
-
-    return scrollEl;
-}
-
-function ensureScrambleTypeDropdownPanels(dropdownEl) {
-    if (!(dropdownEl instanceof HTMLElement)) return null;
-
-    let mainPanel = Array.from(dropdownEl.children)
-        .find((child) => child.classList.contains('scramble-type-dropdown-main'));
-    let subsetPanel = Array.from(dropdownEl.children)
-        .find((child) => child.classList.contains('scramble-type-subset-dropdown'));
-
-    const looseNodes = Array.from(dropdownEl.childNodes).filter((node) =>
-        !(node instanceof HTMLElement
-            && (node.classList.contains('scramble-type-dropdown-main')
-                || node.classList.contains('scramble-type-subset-dropdown'))),
-    );
-
-    if (!(mainPanel instanceof HTMLElement)) {
-        mainPanel = document.createElement('div');
-        mainPanel.className = 'scramble-type-dropdown-panel scramble-type-dropdown-main';
-        dropdownEl.prepend(mainPanel);
-    }
-
-    if (looseNodes.length > 0) {
-        mainPanel.append(...looseNodes);
-    }
-
-    if (!(subsetPanel instanceof HTMLElement)) {
-        subsetPanel = document.createElement('div');
-        subsetPanel.className = 'scramble-type-dropdown-panel scramble-type-subset-dropdown';
-        dropdownEl.append(subsetPanel);
-    }
-
-    const mainScrollEl = ensureDropdownScrollContainer(mainPanel, 'scramble-type-dropdown-scroll');
-    const subsetScrollEl = ensureDropdownScrollContainer(subsetPanel, 'scramble-type-dropdown-scroll');
-
-    if (!(mainScrollEl instanceof HTMLElement) || !(subsetScrollEl instanceof HTMLElement)) {
-        return null;
-    }
-
-    return {
-        mainPanel,
-        subsetPanel,
-        mainScrollEl,
-        subsetScrollEl,
-    };
-}
-
-function renderScrambleSubsetOptions(menuEl, puzzleId = '') {
-    const dropdownEl = menuEl?.querySelector('.scramble-type-dropdown');
-    const panels = ensureScrambleTypeDropdownPanels(dropdownEl);
-    if (!panels) return null;
-
-    const { subsetPanel, subsetScrollEl } = panels;
-    const subsetOptions = getScrambleSubsetOptions(puzzleId);
-
-    subsetPanel.dataset.scramblePuzzle = puzzleId;
-    subsetPanel.setAttribute(
-        'aria-label',
-        puzzleId ? `${getScramblePuzzleMeta(puzzleId).menuLabel} subset options` : 'Scramble subset options',
-    );
-
-    if (subsetOptions.length === 0) {
-        subsetScrollEl.replaceChildren();
-        return panels;
-    }
-
-    const fragment = document.createDocumentFragment();
-
-    subsetOptions.forEach((option) => {
-        const trainerId = SCRAMBLE_TYPE_TRAINERS[option.id];
-        const optionButton = document.createElement('button');
-        optionButton.type = 'button';
-        optionButton.className = 'scramble-type-option scramble-type-subset-option';
-        optionButton.dataset.scrambleType = option.id;
-        optionButton.dataset.scramblePuzzle = puzzleId;
-        optionButton.setAttribute('role', 'menuitemradio');
-        optionButton.setAttribute('aria-checked', 'false');
-        optionButton.textContent = option.menuLabel;
-
-        if (puzzleId === '333' && trainerId) {
-            const config = CASE_TRAINER_CONFIGS[trainerId];
-            const rowEl = document.createElement('div');
-            rowEl.className = 'scramble-type-option-row';
-            rowEl.setAttribute('role', 'none');
-
-            const configureButton = document.createElement('button');
-            configureButton.type = 'button';
-            configureButton.className = 'scramble-type-option scramble-case-configure-option scramble-case-count-option';
-            configureButton.dataset.configureCases = trainerId;
-            configureButton.setAttribute('role', 'menuitem');
-            const selectedCount = getTrainerCaseSelection(trainerId).length;
-            configureButton.setAttribute(
-                'aria-label',
-                `Edit ${config.label} cases, ${selectedCount} of ${config.caseIds.length} selected`,
-            );
-            configureButton.title = `Edit ${config.label} cases`;
-
-            const countEl = document.createElement('span');
-            countEl.textContent = `${selectedCount}/${config.caseIds.length}`;
-
-            const indicatorEl = document.createElement('span');
-            indicatorEl.className = 'scramble-case-count-indicator';
-            indicatorEl.setAttribute('aria-hidden', 'true');
-            indicatorEl.textContent = '›';
-
-            configureButton.append(countEl, indicatorEl);
-            rowEl.append(optionButton, configureButton);
-            fragment.appendChild(rowEl);
-            return;
-        }
-
-        fragment.appendChild(optionButton);
-    });
-
-    subsetScrollEl.replaceChildren(fragment);
-    return panels;
-}
-
-function showScrambleSubsetDropdown(menuEl, puzzleId, { ensureActiveVisible = false } = {}) {
-    if (!menuEl) return;
-
-    const subsetOptions = getScrambleSubsetOptions(puzzleId);
-    if (subsetOptions.length === 0) {
-        hideScrambleSubsetDropdown(menuEl);
-        return;
-    }
-
-    if (menuEl.classList.contains('subset-open') && menuEl.dataset.subsetPuzzleId === puzzleId) {
-        if (!ensureActiveVisible) return;
-
-        const activeOptionEl = menuEl.querySelector('.scramble-type-subset-option.active');
-        if (activeOptionEl instanceof HTMLElement) {
-            activeOptionEl.scrollIntoView({ block: 'nearest' });
-        }
-        return;
-    }
-
-    renderScrambleSubsetOptions(menuEl, puzzleId);
-    menuEl.dataset.subsetPuzzleId = puzzleId;
-    menuEl.dataset.subsetAnchorPuzzleId = puzzleId;
-    menuEl.classList.add('subset-open');
-
-    syncScrambleTypeMenus();
-
-    if (!ensureActiveVisible) return;
-
-    const activeOptionEl = menuEl.querySelector('.scramble-type-subset-option.active');
-    if (activeOptionEl instanceof HTMLElement) {
-        activeOptionEl.scrollIntoView({ block: 'nearest' });
-    }
-}
-
-function hideScrambleSubsetDropdown(menuEl) {
-    if (!menuEl) return;
-    if (!menuEl.classList.contains('subset-open') && !menuEl.dataset.subsetPuzzleId) return;
-
-    menuEl.classList.remove('subset-open');
-    delete menuEl.dataset.subsetPuzzleId;
-}
-
-function populateScrambleTypeMenus() {
-    document.querySelectorAll('.scramble-type-menu').forEach((menuEl) => {
-        const dropdownEl = menuEl.querySelector('.scramble-type-dropdown');
-        const panels = ensureScrambleTypeDropdownPanels(dropdownEl);
-        if (!panels) return;
-        const fragment = document.createDocumentFragment();
-
-        SCRAMBLE_PUZZLE_OPTIONS.forEach((option) => {
-            const optionButton = document.createElement('button');
-            optionButton.type = 'button';
-            optionButton.className = 'scramble-type-option scramble-type-puzzle-option';
-            optionButton.dataset.scrambleType = option.id;
-            optionButton.dataset.scramblePuzzle = option.id;
-            const hasSubsets = puzzleHasScrambleSubsets(option.id);
-
-            optionButton.setAttribute('role', 'menuitemradio');
-            optionButton.setAttribute('aria-checked', 'false');
-            if (hasSubsets) {
-                optionButton.classList.add('has-subsets');
-                optionButton.setAttribute('aria-haspopup', 'menu');
-            }
-
-            const labelEl = document.createElement('span');
-            labelEl.className = 'scramble-type-option-label';
-            labelEl.textContent = option.menuLabel;
-            optionButton.append(labelEl);
-
-            if (hasSubsets) {
-                const indicatorEl = document.createElement('span');
-                indicatorEl.className = 'scramble-type-option-indicator';
-                indicatorEl.setAttribute('aria-hidden', 'true');
-                indicatorEl.textContent = '▸';
-                optionButton.append(indicatorEl);
-            }
-
-            fragment.appendChild(optionButton);
-        });
-
-        panels.mainScrollEl.replaceChildren(fragment);
-        renderScrambleSubsetOptions(menuEl, '');
-    });
-}
-
-function closeScrambleTypeMenus() {
-    document.querySelectorAll('.scramble-type-menu').forEach((menuEl) => {
-        menuEl.classList.remove('open');
-        menuEl.classList.remove('dropdown-up');
-        hideScrambleSubsetDropdown(menuEl);
-        menuEl.querySelector('.scramble-type-btn')?.setAttribute('aria-expanded', 'false');
-        menuEl.querySelector('.scramble-type-dropdown')?.style.removeProperty('--scramble-type-dropdown-max-height');
-    });
-}
-
-function positionScrambleTypeMenu(menuEl, { ensureActiveVisible = false } = {}) {
-    const buttonEl = menuEl?.querySelector('.scramble-type-btn');
-    const dropdownEl = menuEl?.querySelector('.scramble-type-dropdown');
-    const panels = ensureScrambleTypeDropdownPanels(dropdownEl);
-
-    if (!(buttonEl instanceof HTMLElement) || !(dropdownEl instanceof HTMLElement) || !panels) return;
-
-    const viewport = window.visualViewport;
-    const viewportLeft = viewport?.offsetLeft || 0;
-    const viewportTop = viewport?.offsetTop || 0;
-    const viewportWidth = viewport?.width || window.innerWidth;
-    const viewportHeight = viewport?.height || window.innerHeight;
-    const viewportRight = viewportLeft + viewportWidth;
-    const viewportBottom = viewportTop + viewportHeight;
-    const buttonRect = buttonEl.getBoundingClientRect();
-    const gap = parseFloat(getComputedStyle(menuEl).getPropertyValue('--scramble-type-dropdown-gap')) || 8;
-    const submenuGap = parseFloat(getComputedStyle(menuEl).getPropertyValue('--scramble-type-submenu-gap')) || gap;
-    const viewportPadding = 12;
-    const preferredMaxHeight = 360;
-    const availableAbove = Math.max(0, Math.floor(buttonRect.top - viewportTop - gap - viewportPadding));
-    const availableBelow = Math.max(0, Math.floor(viewportBottom - buttonRect.bottom - gap - viewportPadding));
-    const shouldOpenUp = availableBelow < preferredMaxHeight && availableAbove > availableBelow;
-    const availableSpace = shouldOpenUp ? availableAbove : availableBelow;
-    const maxHeight = availableSpace > 0 ? Math.min(preferredMaxHeight, availableSpace) : null;
-
-    menuEl.classList.toggle('dropdown-up', shouldOpenUp && availableAbove > 0);
-
-    if (typeof maxHeight === 'number') {
-        dropdownEl.style.setProperty('--scramble-type-dropdown-max-height', `${maxHeight}px`);
-    } else {
-        dropdownEl.style.removeProperty('--scramble-type-dropdown-max-height');
-    }
-
-    if (menuEl.id === 'scramble-type-menu-mobile') {
-        dropdownEl.style.setProperty('--scramble-type-mobile-offset-x', '0px');
-        const zenButtonEl = getEl('btn-zen');
-        const zenButtonRect = zenButtonEl?.getBoundingClientRect();
-        if (zenButtonRect?.width > 0) {
-            const unclampedDropdownRect = dropdownEl.getBoundingClientRect();
-            const offsetX = Math.min(0, Math.floor(zenButtonRect.right - unclampedDropdownRect.right));
-            dropdownEl.style.setProperty('--scramble-type-mobile-offset-x', `${offsetX}px`);
-        }
-    } else {
-        dropdownEl.style.removeProperty('--scramble-type-mobile-offset-x');
-    }
-
-    const activeOptionEl = panels.mainPanel.querySelector('.scramble-type-puzzle-option.active');
-    if (ensureActiveVisible && activeOptionEl instanceof HTMLElement) {
-        activeOptionEl.scrollIntoView({ block: 'nearest' });
-    }
-
-    if (!menuEl.classList.contains('subset-open')) {
-        return;
-    }
-
-    const subsetWidth = Math.max(
-        panels.subsetPanel.offsetWidth,
-        panels.subsetPanel.scrollWidth,
-        panels.subsetPanel.getBoundingClientRect().width,
-    );
-    const dropdownRect = dropdownEl.getBoundingClientRect();
-    const mainRect = panels.mainPanel.getBoundingClientRect();
-    const availableRight = Math.max(0, Math.floor(viewportRight - mainRect.right - submenuGap - viewportPadding));
-    const availableLeft = Math.max(0, Math.floor(mainRect.left - viewportLeft - submenuGap - viewportPadding));
-    const shouldOpenLeft = subsetWidth > availableRight && availableLeft > availableRight;
-    const anchorPuzzleId = menuEl.dataset.subsetAnchorPuzzleId || menuEl.dataset.subsetPuzzleId || '';
-    const anchorOptionEl = anchorPuzzleId
-        ? panels.mainPanel.querySelector(`.scramble-type-puzzle-option[data-scramble-puzzle="${anchorPuzzleId}"]`)
-        : null;
-
-    if (anchorOptionEl instanceof HTMLElement) {
-        const anchorRect = anchorOptionEl.getBoundingClientRect();
-        const desiredTop = anchorRect.top - dropdownRect.top;
-        const maxTop = Math.max(0, dropdownEl.offsetHeight - panels.subsetPanel.offsetHeight);
-        const resolvedTop = Math.max(0, Math.min(desiredTop, maxTop));
-        panels.subsetPanel.style.top = `${resolvedTop}px`;
-    }
-
-    dropdownEl.classList.toggle('subset-left', shouldOpenLeft && availableLeft > 0);
-
-    const activeSubsetOptionEl = panels.subsetPanel.querySelector('.scramble-type-subset-option.active');
-    if (ensureActiveVisible && activeSubsetOptionEl instanceof HTMLElement) {
-        activeSubsetOptionEl.scrollIntoView({ block: 'nearest' });
-    }
-}
-
-
-function closeCustomSelectMenus() {
-    document.querySelectorAll('.custom-select-menu').forEach((menuEl) => {
-        menuEl.classList.remove('open');
-        menuEl.querySelector('.custom-select-btn')?.setAttribute('aria-expanded', 'false');
-    });
-    closeMoveSessionMenus();
-    syncCustomSelectOverflowState();
-}
-
-function syncCustomSelectMenu(selectId) {
-    customSelectControllers.get(selectId)?.sync();
-}
-
-function syncCustomSelectOverflowState() {
-    const hasOpenCustomSelect = Boolean(document.querySelector('.custom-select-menu.open'));
-    getEl('left-panel')?.classList.toggle('custom-select-open', hasOpenCustomSelect);
-    getEl('stats-panel')?.classList.toggle('custom-select-open', hasOpenCustomSelect);
-}
-
-function toggleCustomSelectMenu(menuEl, buttonEl) {
-    const shouldOpen = !menuEl.classList.contains('open');
-    closeScrambleTypeMenus();
-    closeCustomSelectMenus();
-    if (!shouldOpen || buttonEl.disabled) return;
-    menuEl.classList.add('open');
-    buttonEl.setAttribute('aria-expanded', 'true');
-    syncCustomSelectOverflowState();
-}
-
-function registerCustomSelectMenu({ selectId, menuId, buttonId, dropdownId, ariaLabel }) {
-    const selectEl = getEl(selectId);
-    const menuEl = getEl(menuId);
-    const buttonEl = getEl(buttonId);
-    const dropdownEl = getEl(dropdownId);
-    const labelEl = buttonEl?.querySelector('.custom-select-label');
-
-    if (!selectEl || !menuEl || !buttonEl || !dropdownEl || !labelEl) return;
-
-    const sync = () => {
-        const options = Array.from(selectEl.options);
-        const selectedOption = options.find((option) => option.value === selectEl.value) || options[0] || null;
-        const interactiveOptions = options.filter((option) => !option.hidden && !option.disabled);
-        const scrollEl = ensureDropdownScrollContainer(dropdownEl, 'custom-select-dropdown-scroll');
-
-        if (!(scrollEl instanceof HTMLElement)) return;
-
-        labelEl.textContent = selectedOption?.textContent || '';
-        buttonEl.title = selectedOption?.textContent || '';
-        buttonEl.setAttribute('aria-label', selectedOption ? `${ariaLabel}: ${selectedOption.textContent}` : ariaLabel);
-        buttonEl.disabled = selectEl.disabled || interactiveOptions.length === 0;
-
-        const fragment = document.createDocumentFragment();
-        options.forEach((option) => {
-            if (option.hidden) return;
-            const optionButton = document.createElement('button');
-            optionButton.type = 'button';
-            optionButton.className = 'custom-select-option';
-            optionButton.dataset.value = option.value;
-            optionButton.setAttribute('role', 'option');
-            optionButton.disabled = option.disabled;
-
-            const isActive = option.value === selectEl.value;
-            optionButton.classList.toggle('active', isActive);
-            optionButton.setAttribute('aria-selected', String(isActive));
-            optionButton.textContent = option.textContent;
-            fragment.appendChild(optionButton);
-        });
-
-        scrollEl.replaceChildren(fragment);
-    };
-
-    buttonEl.addEventListener('click', (event) => {
-        event.stopPropagation();
-        toggleCustomSelectMenu(menuEl, buttonEl);
-    });
-
-    dropdownEl.addEventListener('click', (event) => {
-        const optionButton = event.target instanceof Element
-            ? event.target.closest('.custom-select-option')
-            : null;
-        if (!(optionButton instanceof HTMLButtonElement)) return;
-
-        const nextValue = optionButton.dataset.value || '';
-        closeCustomSelectMenus();
-
-        if (selectEl.value !== nextValue) {
-            selectEl.value = nextValue;
-            selectEl.dispatchEvent(new Event('change', { bubbles: true }));
-        } else {
-            sync();
-        }
-
-        buttonEl.blur();
-    });
-
-    selectEl.addEventListener('change', sync);
-    customSelectControllers.set(selectId, { sync });
-    sync();
-}
-
-function initCustomSelectMenus() {
-    registerCustomSelectMenu({
-        selectId: 'stats-filter-select',
-        menuId: 'stats-filter-menu',
-        buttonId: 'btn-stats-filter-select',
-        dropdownId: 'stats-filter-dropdown',
-        ariaLabel: 'Stats filter',
-    });
-
-    registerCustomSelectMenu({
-        selectId: 'search-bulk-move-select',
-        menuId: 'search-bulk-move-menu',
-        buttonId: 'btn-search-bulk-move',
-        dropdownId: 'search-bulk-move-dropdown',
-        ariaLabel: 'Move selected solves',
-    });
-
-    document.addEventListener('pointerdown', (event) => {
-        if (!canUseAppControls()) return;
-        if (event.target instanceof Element && (event.target.closest('.custom-select-menu') || event.target.closest('.floating-move-session-dropdown'))) return;
-        closeCustomSelectMenus();
-    }, true);
-
-    document.addEventListener('keydown', (event) => {
-        if (event.code !== 'Escape') return;
-        closeCustomSelectMenus();
-        closeScrambleTypeMenus();
-    });
-}
-
-function syncScrambleTypeMenus(type = getSelectedScrambleType()) {
-    const activeType = getScrambleTypeMeta(type).id;
-    const activePuzzleMeta = getScramblePuzzleMeta(activeType);
+const puzzleMenus = createPuzzleMenus({
+    allowed: canUseAppControls,
+    captureInteraction: interactions.capture,
+    battleLocked: () => battleManager.isJoined() || isBattleEnvironmentActive,
+    loading: () => getEl('scramble-text').classList.contains('loading'),
+    coarse: () => coarsePointerQuery.matches,
+    currentType: getSelectedScrambleType,
+    selectedCount: (id) => getTrainerCaseSelection(id).length,
+    openTrainer: (id, trigger) => void trainerDialog.open(id, trigger),
+    apply: (type) => applyActiveSessionScrambleType(type, { loadScramble: false }),
+    reload() {
+        setScrambleActionsVisible(false);
+        return reloadScrambleForSelectedType();
+    },
+});
+const menus = createMenus({
+    allowed: canUseAppControls,
+    closePuzzles: puzzleMenus.close,
+    closeFloating: closeMoveSessionMenus,
+});
+
+function syncScrambleTypeControls(type = getSelectedScrambleType()) {
+    const activeType = scrambleMeta(type).id;
+    const puzzle = puzzleFor(activeType);
+    puzzleMenus.sync(activeType);
     const previewButton = getEl('btn-scramble-preview');
     const battleCreateScrambleTypeSelect = getEl('battle-create-scramble-type');
-    const buttonLabel = getScrambleTypeButtonLabel(activeType);
-    const buttonDescription = getScrambleTypeButtonDescription(activeType);
     const trainerId = SCRAMBLE_TYPE_TRAINERS[activeType];
     const trainerStatsButton = getEl('btn-trainer-stats');
     const sessionInfo = getEl('session-info');
@@ -7813,34 +7350,10 @@ function syncScrambleTypeMenus(type = getSelectedScrambleType()) {
         }
     }
 
-    document.querySelectorAll('.scramble-type-menu').forEach((menuEl) => {
-        const visibleSubsetPuzzleId = menuEl.dataset.subsetPuzzleId || '';
-        if (visibleSubsetPuzzleId) {
-            renderScrambleSubsetOptions(menuEl, visibleSubsetPuzzleId);
-        }
-    });
-
-    document.querySelectorAll('.scramble-type-btn').forEach((buttonEl) => {
-        buttonEl.textContent = buttonLabel;
-        buttonEl.setAttribute('aria-label', `Scramble type: ${buttonDescription}`);
-    });
-
-    document.querySelectorAll('.scramble-type-puzzle-option').forEach((optionEl) => {
-        const isActive = optionEl.dataset.scramblePuzzle === activePuzzleMeta.id;
-        optionEl.classList.toggle('active', isActive);
-        optionEl.setAttribute('aria-checked', String(isActive));
-    });
-
-    document.querySelectorAll('.scramble-type-subset-option').forEach((optionEl) => {
-        const isActive = optionEl.dataset.scrambleType === activeType;
-        optionEl.classList.toggle('active', isActive);
-        optionEl.setAttribute('aria-checked', String(isActive));
-    });
-
-    previewButton?.classList.toggle('square1-preview-type', activePuzzleMeta.id === 'sq1');
-    previewButton?.classList.toggle('pyraminx-preview-type', activePuzzleMeta.id === 'pyram');
-    previewButton?.classList.toggle('clock-preview-type', activePuzzleMeta.id === 'clock');
-    previewButton?.classList.toggle('megaminx-preview-type', activePuzzleMeta.id === 'minx');
+    previewButton?.classList.toggle('square1-preview-type', puzzle === 'sq1');
+    previewButton?.classList.toggle('pyraminx-preview-type', puzzle === 'pyram');
+    previewButton?.classList.toggle('clock-preview-type', puzzle === 'clock');
+    previewButton?.classList.toggle('megaminx-preview-type', puzzle === 'minx');
     if (battleCreateScrambleTypeSelect && document.activeElement !== battleCreateScrambleTypeSelect) {
         battleCreateScrambleTypeSelect.value = activeType;
     }
@@ -7916,7 +7429,7 @@ async function applyActiveSessionScrambleType(nextType, {
     }
 
     const changed = setScrambleType(nextType);
-    syncScrambleTypeMenus(nextType);
+    syncScrambleTypeControls(nextType);
 
     if (loadScramble && changed) {
         await reloadScrambleForSelectedType();
@@ -7928,7 +7441,7 @@ async function applyActiveSessionScrambleType(nextType, {
 async function syncScrambleTypeWithActiveSession({ loadScramble = false } = {}) {
     const nextType = sessionManager.getActiveSessionScrambleType();
     const changed = setScrambleType(nextType);
-    syncScrambleTypeMenus(nextType);
+    syncScrambleTypeControls(nextType);
 
     if (loadScramble && changed) {
         await reloadScrambleForSelectedType();
@@ -8149,7 +7662,7 @@ function updateScrambleUI(scrambleStr) {
     el.classList.remove('loading');
     el.classList.toggle('is-previous-selected', isViewingPreviousScramble());
     renderScramblePreviewDisplays(currentScramble);
-    syncScrambleTypeMenus(getCurrentScrambleType());
+    syncScrambleTypeControls(getCurrentScrambleType());
 
     // Update nav button states
     syncScrambleNavigationButtons();
@@ -8170,7 +7683,7 @@ async function loadNextScramble({ preserveManualTimeFocus = false } = {}) {
         return false;
     }
 
-    closeScrambleTypeMenus();
+    puzzleMenus.close();
     const requestId = ++scrambleUiRequestId;
 
     const loadingTimer = window.setTimeout(() => {
@@ -8211,6 +7724,11 @@ function copyCurrentScrambleToClipboard() {
     }, 500);
 }
 
+function setScrambleActionsVisible(visible) {
+    if (!mobileViewportQuery.matches) return;
+    getEl('scramble-container').classList.toggle('scramble-actions-visible', visible);
+}
+
 function initScrambleControls() {
     const textEl = document.getElementById('scramble-text');
     const inputEl = document.getElementById('scramble-input');
@@ -8220,17 +7738,6 @@ function initScrambleControls() {
     const nextBtn = document.getElementById('btn-next-scramble');
     const containerEl = document.getElementById('scramble-container');
     const textWrapperEl = document.getElementById('scramble-text-wrapper');
-    const scrambleTypeMenus = Array.from(document.querySelectorAll('.scramble-type-menu'));
-    const repositionOpenScrambleTypeMenus = () => {
-        scrambleTypeMenus
-            .filter((menuEl) => menuEl.classList.contains('open'))
-            .forEach((menuEl) => positionScrambleTypeMenu(menuEl));
-    };
-
-    function setScrambleActionsVisible(visible) {
-        if (!mobileViewportQuery.matches) return;
-        containerEl.classList.toggle('scramble-actions-visible', visible);
-    }
 
     textWrapperEl?.addEventListener('transitionstart', (event) => {
         if (mobileViewportQuery.matches) return;
@@ -8250,47 +7757,11 @@ function initScrambleControls() {
         stopDesktopScrambleTransitionSync(event.propertyName);
     });
 
-    async function handleScrambleTypeSelection(nextType, {
-        closeAfterSelect = true,
-        keepSubsetOpen = false,
-        menuEl = null,
-    } = {}) {
-        const current = interactions.capture();
-        const changed = await applyActiveSessionScrambleType(nextType, { loadScramble: false });
-        if (!current()) return;
-        if (closeAfterSelect) {
-            closeScrambleTypeMenus();
-        }
-
-        if (!closeAfterSelect && menuEl instanceof HTMLElement) {
-            menuEl.classList.add('open');
-            menuEl.querySelector('.scramble-type-btn')?.setAttribute('aria-expanded', 'true');
-
-            const puzzleId = getScramblePuzzleId(nextType);
-            if (keepSubsetOpen && puzzleHasScrambleSubsets(puzzleId)) {
-                showScrambleSubsetDropdown(menuEl, puzzleId, { ensureActiveVisible: true });
-            } else {
-                hideScrambleSubsetDropdown(menuEl);
-            }
-
-            positionScrambleTypeMenu(menuEl, { ensureActiveVisible: true });
-        }
-
-        if (!changed) return;
-
-        setScrambleActionsVisible(false);
-        await reloadScrambleForSelectedType();
-
-        if (!closeAfterSelect && menuEl instanceof HTMLElement) {
-            positionScrambleTypeMenu(menuEl, { ensureActiveVisible: true });
-        }
-    }
-
     // 1. Copy
     textEl.addEventListener('click', () => {
         if (textEl.classList.contains('loading')) return;
         if (!canUseAppControls()) return copyCurrentScrambleToClipboard();
-        closeScrambleTypeMenus();
+        puzzleMenus.close();
         if (mobileViewportQuery.matches) {
             clearNewBestAlert();
             if (battleManager.isJoined() || isBattleEnvironmentActive) {
@@ -8306,113 +7777,12 @@ function initScrambleControls() {
 
     copyBtn?.addEventListener('click', () => {
         if (!canUseAppControls()) return copyCurrentScrambleToClipboard();
-        closeScrambleTypeMenus();
+        puzzleMenus.close();
         copyCurrentScrambleToClipboard();
         setScrambleActionsVisible(false);
     });
 
-    scrambleTypeMenus.forEach((menuEl) => {
-        const buttonEl = menuEl.querySelector('.scramble-type-btn');
-        const dropdownEl = menuEl.querySelector('.scramble-type-dropdown');
-
-        buttonEl?.addEventListener('click', (event) => {
-            event.stopPropagation();
-            if (battleManager.isJoined() || isBattleEnvironmentActive || menuEl.classList.contains('battle-control-locked')) {
-                closeScrambleTypeMenus();
-                return;
-            }
-            if (buttonEl.disabled) return;
-            if (textEl.classList.contains('loading')) return;
-            const shouldOpen = !menuEl.classList.contains('open');
-            closeCustomSelectMenus();
-            closeScrambleTypeMenus();
-            if (!shouldOpen) return;
-            menuEl.classList.add('open');
-            buttonEl.setAttribute('aria-expanded', 'true');
-            const activePuzzleId = getScramblePuzzleId();
-            if (puzzleHasScrambleSubsets(activePuzzleId)) {
-                showScrambleSubsetDropdown(menuEl, activePuzzleId);
-            }
-            positionScrambleTypeMenu(menuEl, { ensureActiveVisible: true });
-        });
-
-        dropdownEl?.addEventListener('pointerover', (event) => {
-            if (!canUseAppControls()) return;
-            if (coarsePointerQuery.matches || (event instanceof PointerEvent && event.pointerType !== 'mouse')) return;
-            if (!menuEl.classList.contains('open')) return;
-
-            const optionEl = event.target instanceof Element
-                ? event.target.closest('.scramble-type-puzzle-option')
-                : null;
-            if (!(optionEl instanceof HTMLButtonElement) || !dropdownEl.contains(optionEl)) return;
-
-            const puzzleId = optionEl.dataset.scramblePuzzle || optionEl.dataset.scrambleType || '333';
-            if (puzzleHasScrambleSubsets(puzzleId)) {
-                showScrambleSubsetDropdown(menuEl, puzzleId);
-                positionScrambleTypeMenu(menuEl);
-                return;
-            }
-
-            hideScrambleSubsetDropdown(menuEl);
-            positionScrambleTypeMenu(menuEl);
-        });
-
-        dropdownEl?.addEventListener('focusin', (event) => {
-            if (coarsePointerQuery.matches) return;
-            if (!menuEl.classList.contains('open')) return;
-
-            const optionEl = event.target instanceof Element
-                ? event.target.closest('.scramble-type-puzzle-option')
-                : null;
-            if (!(optionEl instanceof HTMLButtonElement) || !dropdownEl.contains(optionEl)) return;
-
-            const puzzleId = optionEl.dataset.scramblePuzzle || optionEl.dataset.scrambleType || '333';
-            if (!puzzleHasScrambleSubsets(puzzleId)) return;
-
-            showScrambleSubsetDropdown(menuEl, puzzleId, { ensureActiveVisible: true });
-            // Focus fires between pointerdown and click. Keep the option being
-            // focused in place instead of scrolling back to the old selection.
-            positionScrambleTypeMenu(menuEl);
-        });
-
-        dropdownEl?.addEventListener('click', async (event) => {
-            const configureCasesEl = event.target instanceof Element
-                ? event.target.closest('.scramble-case-configure-option')
-                : null;
-            if (configureCasesEl instanceof HTMLButtonElement && dropdownEl.contains(configureCasesEl)) {
-                const returnFocusEl = menuEl.querySelector('.scramble-type-btn');
-                closeScrambleTypeMenus();
-                void trainerDialog.open(configureCasesEl.dataset.configureCases || 'oll', returnFocusEl);
-                return;
-            }
-
-            const puzzleOptionEl = event.target instanceof Element
-                ? event.target.closest('.scramble-type-puzzle-option')
-                : null;
-            if (puzzleOptionEl instanceof HTMLButtonElement && dropdownEl.contains(puzzleOptionEl)) {
-                const puzzleId = puzzleOptionEl.dataset.scramblePuzzle || puzzleOptionEl.dataset.scrambleType || '333';
-                if (puzzleHasScrambleSubsets(puzzleId)) {
-                    const shouldCloseAfterSelect = !coarsePointerQuery.matches;
-                    await handleScrambleTypeSelection(puzzleOptionEl.dataset.scrambleType || '333', {
-                        closeAfterSelect: shouldCloseAfterSelect,
-                        keepSubsetOpen: coarsePointerQuery.matches,
-                        menuEl,
-                    });
-                    return;
-                }
-
-                await handleScrambleTypeSelection(puzzleOptionEl.dataset.scrambleType || '333');
-                return;
-            }
-
-            const subsetOptionEl = event.target instanceof Element
-                ? event.target.closest('.scramble-type-subset-option')
-                : null;
-            if (!(subsetOptionEl instanceof HTMLButtonElement) || !dropdownEl.contains(subsetOptionEl)) return;
-
-            await handleScrambleTypeSelection(subsetOptionEl.dataset.scrambleType || '333');
-        });
-    });
+    puzzleMenus.listen(menus.selects.close);
 
     // 2. Edit
     function startEdit() {
@@ -8420,7 +7790,7 @@ function initScrambleControls() {
         if (battleManager.isJoined()) return;
         if (textEl.classList.contains('loading')) return;
         setScrambleActionsVisible(false);
-        closeScrambleTypeMenus();
+        puzzleMenus.close();
 
         if (mobileViewportQuery.matches) {
             const previewContainer = getEl('prompt-scramble-preview-container');
@@ -8514,7 +7884,7 @@ function initScrambleControls() {
     prevBtn.addEventListener('click', () => {
         if (!canUseAppControls()) return;
         if (textEl.classList.contains('loading')) return;
-        closeScrambleTypeMenus();
+        puzzleMenus.close();
         const s = getPrevScramble();
         if (s !== null) {
             discardPendingScramble();
@@ -8526,20 +7896,11 @@ function initScrambleControls() {
         void loadNextScramble();
     });
 
-    document.addEventListener('pointerdown', (event) => {
-        if (!canUseAppControls()) return;
-        if (event.target instanceof Element && event.target.closest('.scramble-type-menu')) return;
-        closeScrambleTypeMenus();
-        if (!mobileViewportQuery.matches) return;
-        if (containerEl.contains(event.target)) return;
-        setScrambleActionsVisible(false);
-    }, true);
+    menus.listenForPuzzleDismissal((target) => {
+        if (!containerEl.contains(target)) setScrambleActionsVisible(false);
+    });
 
-    window.addEventListener('resize', repositionOpenScrambleTypeMenus);
-    window.visualViewport?.addEventListener('resize', repositionOpenScrambleTypeMenus);
-    window.visualViewport?.addEventListener('scroll', repositionOpenScrambleTypeMenus);
-
-    syncScrambleTypeMenus(getSelectedScrambleType());
+    syncScrambleTypeControls(getSelectedScrambleType());
 }
 
 // ──── Table Sorting ────
@@ -9469,8 +8830,7 @@ function initKeyboardShortcuts() {
             if (hasBlockingOverlayOpen() || isSettingsPanelBlocking()) return;
             e.preventDefault();
             switchToMobileStatsPanelForShortcut();
-            closeCustomSelectMenus();
-            closeScrambleTypeMenus();
+            menus.closeAll();
             toggleSearchMenu(true);
             e.stopPropagation();
             return;
@@ -9562,8 +8922,7 @@ function initKeyboardShortcuts() {
             if (altScrambleTypeShortcut && !isMobilePanelShortcutAllowed('timer')) return;
 
             e.preventDefault();
-            closeCustomSelectMenus();
-            closeScrambleTypeMenus();
+            menus.closeAll();
 
             if (altSessionShortcutOffset) {
                 void sessions.navigate(altSessionShortcutOffset);
@@ -9629,7 +8988,7 @@ function initKeyboardShortcuts() {
             case 'KeyC':
                 if (!timerPanelShortcutAllowed) return;
                 e.preventDefault();
-                closeScrambleTypeMenus();
+                puzzleMenus.close();
                 copyCurrentScrambleToClipboard();
                 break;
             case 'Backspace':
@@ -14562,7 +13921,7 @@ function initFilterControls() {
             customInput.value = nextCustomFilterDuration;
         }
         syncCustomInputVisibility();
-        syncCustomSelectMenu('stats-filter-select');
+        menus.syncFilter();
     };
 
     const commitCustomFilterDuration = () => {
@@ -14777,7 +14136,7 @@ function syncSearchBulkMoveOptions({ sessions, activeId }) {
     ));
     moveSelect.value = destinations.some(session => session.id === previousValue) ? previousValue : '';
     updateSearchBulkActionUI();
-    syncCustomSelectMenu('search-bulk-move-select');
+    menus.syncDestinations();
 }
 
 async function deleteSelectedSolves() {
@@ -14972,7 +14331,7 @@ function initSearchMenu() {
             const targetSessionId = moveSelect.value;
             if (bulkActionProgressState.active || !targetSessionId || selectedSolveIds.size === 0) return;
             moveSelect.value = ''; // Reset
-            syncCustomSelectMenu('search-bulk-move-select');
+            menus.syncDestinations();
 
             const solveIds = Array.from(selectedSolveIds);
             const targetSessionName = sessions.snapshot().sessions.find((session) => session.id === targetSessionId)?.name || '';
