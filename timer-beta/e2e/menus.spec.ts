@@ -42,11 +42,29 @@ test.describe('coarse puzzle selection', () => {
     await trigger.tap();
     await page.locator('#scramble-type-menu-mobile [data-scramble-type="222"]').tap();
     await expect(page.locator('body')).toHaveAttribute('data-saved-puzzle', '222');
+    await page.evaluate(() => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (message) {
+        if (message.action === 'generate' && message.type === '222')
+          document.body.dataset.lateDraw = 'true';
+        return post.call(this, message);
+      };
+      new MutationObserver(() => {
+        document.body.dataset.lateDisplay = 'true';
+      }).observe(document.querySelector('#scramble-text')!, {
+        childList: true,
+        characterData: true,
+        subtree: true,
+      });
+    });
     await hide(false);
     await expect(trigger).toHaveAttribute('aria-expanded', 'false');
     await page.evaluate(() => window.dispatchEvent(new Event('deliver-save')));
-    await expect(page.locator('#scramble-text')).not.toHaveText(previous);
-    await expect(page.locator('#scramble-text:not(.loading)')).toHaveText(/^[RUF2'\s]+$/);
+    // Let the manager finish the committed write after document teardown.
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await expect(page.locator('#scramble-text:not(.loading)')).toHaveText(previous);
+    await expect(page.locator('body')).not.toHaveAttribute('data-late-draw', 'true');
+    await expect(page.locator('body')).not.toHaveAttribute('data-late-display', 'true');
     await trigger.tap();
     await expect(trigger).toHaveText('3x3x3');
     await expect(trigger).toHaveAttribute('aria-expanded', 'false');
@@ -54,6 +72,7 @@ test.describe('coarse puzzle selection', () => {
     await page.reload();
     await ready(page);
     await expect(trigger).toHaveText('2x2x2');
+    await expect(page.locator('#scramble-text:not(.loading)')).toHaveText(/^[RUF2'\s]+$/);
   });
 
   for (const action of ['dismiss', 'open session', 'reopen', 'keep open']) {

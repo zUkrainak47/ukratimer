@@ -64,11 +64,19 @@ Each migrated owner installs its listeners at the required point, releases its o
 
 **Evidence** — Check menu, session, interaction and trainer browser suites. Preserve all six historical focus cases from `tests/scramble-menu-focus.test.mjs` at the baseline. Open with Square-1, Clock or FTO selected, scroll upward and press 3×3 or 2×2. Focus must leave the pressed option under the pointer and the first click must select and reload once. Also check custom filter focus, Search reset, floating dismissal, touch scrolling, fading hit targets and final teardown.
 
-### 2B.2 — Timer interactions and foreground scramble ownership
+### 2B.2a — Foreground scramble ownership and recovery
 
-**Extra High effort.** Start with one focused session. Split interaction transitions and foreground ownership into separate accepted checkpoints if either would require parallel state or an oversized adapter.
+**Extra High effort. Separate checkpoint.** Startup, puzzle changes, trainers, solves, history navigation and battles all consume foreground acquisition. Establish its [public contract](ARCHITECTURE.md#foreground-scrambles-phase-2b2a) first so the next interaction coordinator only needs to signal interruption and release.
 
-Use the [active-solve contract](ARCHITECTURE.md#active-solve-interaction-safety-phase-2a2a1). Keep [the existing policy](src/app/interactions.ts) and the engine's previous/current state notification. Retire `initInteractionGuards`, `takeTimerInput`, suspended-dialog state and the coordination portions of `onTimerStateChange`. Leave timer display, alerts, hardware packets and feature-specific layout effects with their owners.
+- Retire the shell's foreground revision, pending request, loading, publication, recovery and Retry decisions. Keep generator history and queue replenishment in `js/scramble.js`, puzzle persistence with the manager and room acquisition and uploads with battle integration.
+- Separate generation Retry from replaying a historical solve. Protect replay across persistence with the originating modal, interaction capture, session, battle and foreground checks. Dismissing a puzzle menu still allows a committed change to draw. Final teardown retires presentation while allowing durable work to finish.
+- Preserve uninterrupted typing without letting delayed Next reclaim focus from Escape, Rename or Search. Preserve the accepted limitation that starting before initial acquisition can record empty text.
+
+**Evidence** — Exercise [request ownership](src/features/scramble/foreground.test.ts), [generator races](tests/scramble-request-race.test.mjs), [retry and compensation](tests/solve-retry.test.mjs) and [puzzle metadata](tests/solve-puzzle-metadata.test.mjs). Use [controlled workers](e2e/interactions.spec.ts) and [delayed puzzle persistence](e2e/menus.spec.ts) for stale replies, failure, repeated interruption, focus, history, completed solves and page lifetime.
+
+### 2B.2b — Timer interaction coordination and input protection
+
+**Extra High effort. Separate checkpoint.** Use the [active-solve contract](ARCHITECTURE.md#active-solve-interaction-safety-phase-2a2a1). Keep [the existing policy](src/app/interactions.ts) and the engine's previous/current state notification. Retire `initInteractionGuards`, `takeTimerInput`, suspended-dialog state and the coordination portions of `onTimerStateChange`. Leave timer display, alerts, hardware packets and feature-specific layout effects with their owners.
 
 | Transition or operation | Required consequence |
 | --- | --- |
@@ -76,12 +84,10 @@ Use the [active-solve contract](ARCHITECTURE.md#active-solve-interaction-safety-
 | Hardware interruption | Suspend only active dialogs that were eligible for suspension. Restore only those the interruption suspended. Preserve their marker and contents. |
 | Holding → ready → inspection or running | Preserve transition-specific visibility and menu inertness without repeatedly invalidating requests. Keep inspection cancel, timer surfaces moved by camera layout, read-only scrolling, copy, graph controls and guarded reload feedback working. |
 | Running entry | Snapshot scramble text, type, trainer case and manual flag synchronously before battle notifications. Typed solves retain their own manual-entry path. |
-| Cancellation, including inspection returning to stopped | Consume an interrupted automatic draw once if revision, puzzle and battle ownership still permit it. Discard optional Next. Restore usable Retry when appropriate. |
-| Running → stopped | The state change precedes the stopped event. Leave advancement to solve commitment. Release the timer's marker synchronously before awaiting generation or upload, respecting suspended dialogs. |
+| Cancellation, including inspection returning to stopped | Signal `release('cancelled')` once. The foreground owner checks puzzle and battle eligibility, recovers required draws and discards optional Next. |
+| Running → stopped | The state change precedes the stopped event. Signal `release('completed')` and leave advancement to solve commitment. Release the timer's marker synchronously before awaiting generation or upload, respecting suspended dialogs. |
 
-A typed foreground owner should absorb `scrambleUiRequestId`, `pendingScrambleRequest`, `discardPendingScramble` and the request, publication and Retry decisions in the draw and Next paths. The interaction owner signals interruption and release. Keep the separate generator revision, actual history and queue replenishment in `js/scramble.js`. Keep puzzle persistence with the manager, and battle acquisition and upload decisions with battle integration. Preserve the accepted limitation that starting before initial acquisition can record empty text.
-
-**Evidence** — Extend [policy tests](src/app/interactions.test.ts) with transition and request-owner tests. Retain [controlled workers and hit testing](e2e/interactions.spec.ts), [delayed sessions and hardware](e2e/session.spec.ts), [generator races](tests/scramble-request-race.test.mjs), [retry](tests/solve-retry.test.mjs) and [puzzle metadata](tests/solve-puzzle-metadata.test.mjs). Cover stale success and failure, interruption before the loading label, repeated interruption, disposal and a subsequent completed solve. Replace source extraction when its implementation moves.
+**Evidence** — Extend [policy tests](src/app/interactions.test.ts) with transition tests. Retain the foreground checks above, [hit testing](e2e/interactions.spec.ts) and [delayed sessions and hardware](e2e/session.spec.ts). Check ordering across inspection, cancellation, hardware notifications, a second solve and a slow upload. Replace source extraction when its implementation moves.
 
 ### 2B.3 — Browser history and overlay coordination
 
@@ -192,7 +198,7 @@ git ls-tree -r --name-only "$rev" -- js src sw.js |
   done | wc -l
 ```
 
-The original estimate was roughly 1,600–2,900 shell lines retired across the phase, leaving about 15,500–16,800. The rough contributions in slice order were 450–650, 250–450, 120–220, 100–250, 400–700 and 300–600. They overlap and exclude additional retirement in other files. Use these figures to investigate drift, never as quotas. A shell still near 18,000 with the same decision points warrants reassessment. Mechanical file splits, forwarding wrappers and duplicate listeners fail the ownership test regardless of size.
+The original estimate was roughly 1,600–2,900 shell lines retired across the phase, leaving about 15,500–16,800. The rough contributions in the original slice order (combining 2B.2a and 2B.2b) were 450–650, 250–450, 120–220, 100–250, 400–700 and 300–600. They overlap and exclude additional retirement in other files. Use these figures to investigate drift, never as quotas. A shell still near 18,000 with the same decision points warrants reassessment. Mechanical file splits, forwarding wrappers and duplicate listeners fail the ownership test regardless of size.
 
 ## Verification and release
 

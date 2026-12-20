@@ -364,9 +364,13 @@ const stale = "L U L'";
 
 // Keep replenishment pending too. Each reply goes through the built worker
 // adapter and the real foreground revision, history and UI paths.
-async function controlDraws(page: Page, initial: string | null, inspection = false) {
+async function controlDraws(
+  page: Page,
+  initial: string | null,
+  { inspection = false, typing = false, puzzleChange = false } = {},
+) {
   await page.addInitScript(
-    ({ initial, inspection }) => {
+    ({ initial, inspection, typing, puzzleChange }) => {
       localStorage.setItem(
         'cubetimer_scrambleQueues',
         JSON.stringify(initial ? { '333': [initial] } : {}),
@@ -375,6 +379,8 @@ async function controlDraws(page: Page, initial: string | null, inspection = fal
       localStorage.setItem(
         'cubetimer_settings',
         JSON.stringify({
+          theme: puzzleChange ? 'oled' : 'default',
+          timeEntryMode: typing ? 'typing' : 'timer',
           holdDuration: 450,
           inspectionTime: inspection ? 'a' : 'off',
           hideUIWhileSolving: false,
@@ -383,7 +389,11 @@ async function controlDraws(page: Page, initial: string | null, inspection = fal
       const post = Worker.prototype.postMessage;
       const replies: Array<(scramble: string | null) => void> = [];
       Worker.prototype.postMessage = function (message) {
-        if (message.action !== 'generate' || message.type !== '333') return post.call(this, message);
+        if (
+          message.action !== 'generate' ||
+          (message.type !== '333' && !(puzzleChange && message.type === '222'))
+        )
+          return post.call(this, message);
         replies.push((scramble) => {
           const data =
             scramble === null
@@ -398,7 +408,7 @@ async function controlDraws(page: Page, initial: string | null, inspection = fal
         replies[number - 1](scramble);
       });
     },
-    { initial, inspection },
+    { initial, inspection, typing, puzzleChange },
   );
   await page.reload();
   const draws = (count: number) =>
@@ -413,10 +423,140 @@ async function controlDraws(page: Page, initial: string | null, inspection = fal
   return { draws, reply, text: page.locator('#scramble-text') };
 }
 
+for (const destination of [
+  'typing',
+  'Escape',
+  'Rename',
+  'Search',
+  'superseded',
+  'failure',
+  'inspection',
+]) {
+  test('typing Next respects focus after ' + destination, async ({ app: page }) => {
+    const inspection = destination === 'inspection';
+    const { draws, reply, text } = await controlDraws(page, seeded, { inspection, typing: true });
+    const input = page.locator('#manual-time-hidden-input');
+    await input.focus();
+    await expect(input).toHaveValue('');
+    const superseded = destination === 'superseded';
+    if (superseded) {
+      // Start both before either 120 ms loading label can block navigation.
+      await input.evaluate((el) => {
+        el.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true }),
+        );
+        document.querySelector<HTMLButtonElement>('#btn-next-scramble')!.click();
+      });
+      await draws(3);
+      await reply(3, fresh);
+      await expect(text).toHaveText(fresh);
+    } else {
+      await page.keyboard.press('Enter');
+      await draws(2);
+      await expect(text).toHaveText('Generating...');
+    }
+
+    const rename = destination === 'Rename';
+    const transfer = rename || superseded || destination === 'Search' || destination === 'failure';
+    const target = page.locator(rename ? '#prompt-input' : '#stats-search-input');
+    if (transfer) {
+      if (rename) await page.locator('#btn-rename-session').click();
+      else await page.keyboard.press('Control+f');
+      await expect(target).toBeFocused();
+    } else if (inspection) {
+      await page.keyboard.press('Space');
+      await state(page, 'inspecting');
+      await page.keyboard.press('Escape');
+      await expect(text).toHaveText(seeded);
+    } else if (destination === 'Escape') {
+      await page.keyboard.press('Escape');
+      await expect(input).not.toBeFocused();
+    }
+    const before = await page.evaluate(() => document.activeElement?.id);
+    await reply(2, destination === 'failure' ? null : superseded || inspection ? stale : fresh);
+    // Stale replies have no DOM acknowledgement. Cross a frame after their promise chain drains.
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    if (destination === 'failure')
+      await expect(text.getByRole('button', { name: 'Retry' })).toBeEnabled();
+    else await expect(text).toHaveText(inspection ? seeded : fresh);
+    expect.soft(await page.evaluate(() => document.activeElement?.id)).toBe(before);
+    if (transfer || destination === 'typing') {
+      await page.keyboard.type('12');
+      if (transfer) await expect.soft(target).toHaveValue(/12$/);
+    }
+    await expect(input).toHaveValue(destination === 'typing' ? '12' : '');
+    expect(await saved(page)).toEqual([]);
+  });
+}
+
+test('cached pagehide keeps Next live and final pagehide silences pending failure', async ({
+  app: page,
+}) => {
+  const { draws, reply, text } = await controlDraws(page, seeded);
+  const next = page.locator('#btn-next-scramble');
+  const hide = (persisted: boolean) =>
+    page.evaluate(
+      (persisted) => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted })),
+      persisted,
+    );
+  await next.click();
+  await draws(2);
+  await hide(true);
+  await reply(2, fresh);
+  await expect(text).toHaveText(fresh);
+  await next.click();
+  await draws(3);
+  await expect(text).toHaveText('Generating...');
+  await hide(false);
+  await reply(3, null);
+  await page.evaluate(() => new Promise(requestAnimationFrame));
+  await expect(text).toHaveText('Generating...');
+  await expect(text.getByRole('button')).toHaveCount(0);
+});
+
+// Keep both key events in one browser task so a slow driver cannot turn a
+// cancelled hold into a ready release. Retry can start in that same task.
+function cancelHold(retry: Element | null) {
+  if (retry instanceof HTMLButtonElement) retry.click();
+  const key = { code: 'Space', key: ' ', bubbles: true, cancelable: true };
+  document.body.dispatchEvent(new KeyboardEvent('keydown', key));
+  const during = document.querySelector<HTMLElement>('#timer-display')?.dataset.timerState;
+  document.body.dispatchEvent(new KeyboardEvent('keyup', key));
+  return during;
+}
+
+test.describe('mobile puzzle recovery', () => {
+  test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test('two cancelled holds during a puzzle draw ignore late success and failure', async ({
+    app: page,
+  }) => {
+    const { draws, reply, text } = await controlDraws(page, seeded, { puzzleChange: true });
+    const trigger = page.locator('#btn-scramble-type-mobile');
+    await trigger.tap();
+    await page.locator('#scramble-type-menu-mobile [data-scramble-type="222"]').tap();
+    await expect(trigger).toHaveText('2x2x2');
+    for (const count of [2, 3]) {
+      await draws(count);
+      await expect(text).toHaveText('Generating...');
+      expect(await page.evaluate(cancelHold, null)).toBe('holding');
+      await state(page, 'idle');
+    }
+    await draws(4);
+    await reply(4, fresh);
+    await expect(text).toHaveText(fresh);
+    await reply(3, null);
+    await reply(2, stale);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    await expect(text).toHaveText(fresh);
+    await expect(page.locator('#btn-prev-scramble')).toBeDisabled();
+    expect(await saved(page)).toEqual([]);
+  });
+});
+
 for (const action of ['hold', 'inspection', 'second solve']) {
   test('interrupted advancement after ' + action, async ({ app: page }) => {
     const inspection = action === 'inspection';
-    const { draws, reply, text } = await controlDraws(page, seeded, inspection);
+    const { draws, reply, text } = await controlDraws(page, seeded, { inspection });
     await expect(text).toHaveText(seeded);
     if (inspection) {
       await page.keyboard.press('Space');
@@ -481,14 +621,7 @@ for (const scenario of ['before loading', 'after loading', 'failed recovery']) {
       await page.keyboard.up('Space');
     } else {
       // One browser task guarantees the loading timeout cannot fire first.
-      const holding = await retry.evaluate((button) => {
-        (button as HTMLButtonElement).click();
-        const key = { code: 'Space', key: ' ', bubbles: true, cancelable: true };
-        document.body.dispatchEvent(new KeyboardEvent('keydown', key));
-        const during = document.querySelector<HTMLElement>('#timer-display')?.dataset.timerState;
-        document.body.dispatchEvent(new KeyboardEvent('keyup', key));
-        return during;
-      });
+      const holding = await retry.evaluate(cancelHold);
       expect(holding).toBe('holding');
     }
     await state(page, 'idle');

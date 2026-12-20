@@ -4,12 +4,13 @@
 
 The accepted starting point is `b6b7036`. Session integration and startup stabilization through Phase 2A.2b.1 were independently accepted, merged and deployed through PR #6. See the [Phase 2B plan](PHASE_2B.md) for the assessment, sequencing decisions and acceptance criteria. This section tracks current progress.
 
-The sequence and release groups are provisional. Split 2B.2 into separate interaction and foreground scramble checkpoints if their dependencies warrant separate assessment.
+Assess 2B.1, 2B.2a and 2B.2b separately on the current branch. A combined publication and later release groups remain provisional.
 
 | Release | Checkpoint | Ownership transfer from the shell | Regression focus |
 | --- | --- | --- | --- |
-| A | 2B.1 | Shared coordination to `src/app/menus.ts`, native adapters to `src/infrastructure/customSelect.ts`, puzzle presentation and selection to `src/features/scramble` | `puzzleSelection.test.ts`, `menus.spec.ts`, `session.spec.ts`, `interactions.spec.ts` |
-| A | 2B.2 | Timer guards, menu inertness and foreground interruption/recovery to typed interaction coordination. Keep timing and generator revisions in their engines. | `interactions.test.ts`, `interactions.spec.ts`, `scramble-request-race.test.mjs`, `solve-retry.test.mjs` |
+| A | 2B.1 accepted locally at `fb49a0f` | Shared coordination to `src/app/menus.ts`, native adapters to `src/infrastructure/customSelect.ts`, puzzle presentation and selection to `src/features/scramble` | `puzzleSelection.test.ts`, `menus.spec.ts`, `session.spec.ts`, `interactions.spec.ts` |
+| A | 2B.2a accepted locally | Foreground acquisition, interruption, recovery, generation Retry and solve-detail retry to `src/features/scramble` | `foreground.test.ts`, `interactions.spec.ts`, `menus.spec.ts`, `scramble-request-race.test.mjs`, `solve-retry.test.mjs` |
+| A | 2B.2b future | Timer transitions, input guards, menu inertness, suspended dialogs and running scramble capture | `interactions.test.ts`, `interactions.spec.ts`, `session.spec.ts` |
 | B | 2B.3 | History markers and shared overlay coordination | Back and stacked overlays in application, session and trainer suites |
 | B | 2B.4 | Dialog lifetime, focus return and trainer integration | Trainer and solve-detail navigation, retry and tooltip tests |
 | C | 2B.5 | Application keyboard routing and shortcut dismissal | Session, interaction and trainer keyboard tests |
@@ -19,10 +20,22 @@ The sequence and release groups are provisional. Split 2B.2 into separate intera
 
 The [dropdown contract](ARCHITECTURE.md#dropdowns-and-puzzle-selection-phase-2b1) replaces the controller registry, native bindings, dismissal listeners, puzzle rendering, geometry and deferred menu handling in `js/app.js`. Six VM focus tests moved to built Chromium with real pointer and scroll assertions. Delayed IndexedDB delivery exposed stale reopening after dismissal or session selection and an obsolete subset after reopening the same root. The menu revision guards presentation while valid puzzle changes still load a scramble.
 
-| Newline counts | Accepted `b6b7036` | Local 2B.1 | Change |
-| --- | ---: | ---: | ---: |
-| `js/app.js` | 18,338 | 17,697 | −641 |
-| Handwritten runtime JavaScript | 41,938 | 41,297 | −641 |
+**2B.2a is accepted locally on `codex/application-composition`.** Independent assessment and manual acceptance are complete. Publication and deployment remain pending. An isolated build passed 22 targeted Node tests, 17 foreground Vitest cases and 60 Chromium tests, including a separate rerun after a trace storage conflict. Five additional browser checks verified history navigation and solve replay under late worker replies, and persistence or compensation after delayed IndexedDB completion. A comparison with `fb49a0f` confirmed the typing focus fix with real worker replies.
+
+The [foreground contract](ARCHITECTURE.md#foreground-scrambles-phase-2b2a) transfers the request revision, pending purpose, delayed loading, stale completion checks, interruption record and recovery from `js/app.js` to `foreground.ts`. One acquisition path serves draws and explicit Next. `foregroundView.ts` owns the temporary message and Retry listener. `solveRetry.ts` checks foreground and modal ownership through real queued session puzzle persistence. The engine retains its separate history revision, worker pools and queues.
+
+The archived `fb49a0f` build reclaimed the hidden input after Escape, Rename, Search, supersession and failed Next. Typing `12` after the transfer put the digits in the timer instead of Rename or Search. Enter already retains focus, so the candidate removes deferred refocusing. All seven controlled typing scenarios passed in built Chromium, including ordinary entry and inspection. The controlled worker suite also checks cached and final pagehide and repeated mobile cancellation during a puzzle draw. Final teardown suppresses late generation while a delayed durable puzzle change survives reload. Ordinary menu dismissal and replacement still allow the required draw.
+
+The shell still classifies timing transitions and captures the running scramble until 2B.2b. Detail layers and deferred dialog focus remain for 2B.4, shortcut routing for 2B.5 and document composition for 2B.6. Displayed text, previews, editing, session puzzle intent, solve commitment and battle integration stay with their existing consumers until those features migrate.
+
+**2B.2a verification.** Node 24.15.0 passed 29 regular tests and the default `npm run verify` gate with zero TypeScript/Svelte diagnostics, ESLint, Prettier, 186 beta Node tests, 88 Vitest cases, the static build and 135 Playwright tests. The seven solve-retry VM cases now call the typed API with the real manager and history, plus one metadata case. Added 17 Vitest cases and nine built browser tests. Earlier parallel runs had intermittent update and FTO timeouts. A mobile test also crossed the hold threshold between driver calls. It now sends the press and release in one browser task and checks both states. The corrected suite passed with one and three workers.
+
+An existing preview remained on IPv6 port 4173. Verification used a separate copy with matching sources, dependencies, Git inventory and IPv4 loopback. The combined site passed validation of 169 files, four site tests and offline smoke. Chromium emulation and synthetic hardware and battle checks leave physical Safari, installed iPhone, hardware and live battle acceptance outstanding.
+
+| Newline counts | Accepted `b6b7036` | Accepted local `fb49a0f` | 2B.1 change | Accepted local 2B.2a | 2B.2a change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `js/app.js` | 18,338 | 17,697 | −641 | 17,545 | −152 |
+| Handwritten runtime JavaScript | 41,938 | 41,297 | −641 | 41,145 | −152 |
 
 See the [historical baseline and reproducible commands](PHASE_2B.md#measuring-retirement). Count newlines as in `wc -l` in beta runtime `.js` and `.mjs` under `js/` and `src/`, plus `sw.js`. Use tracked Git blobs for historical counts and working files including untracked additions for a candidate. Exclude tests, configuration, tooling, build output, `js/scramblers/cstimer-*.js`, `cstimer-trainer-cases.js`, `oll-cases.js`, `pll-cases.js`, `crypto-aes128.js`, `cube-display.js` and `subset-scramblers.js`. Include the handwritten worker, stats, storage and hardware adapters.
 

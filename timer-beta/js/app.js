@@ -2,6 +2,9 @@ import { allowsAppInteraction, createInteractionPolicy } from '../src/app/intera
 import { browserUpdates } from '../src/app/updates.ts';
 import { createTrainerDialog } from '../src/features/trainers/dialog.ts';
 import { createMenus } from '../src/app/menus.ts';
+import { createForeground } from '../src/features/scramble/foreground.ts';
+import { createForegroundView } from '../src/features/scramble/foregroundView.ts';
+import { createSolveRetry } from '../src/features/scramble/solveRetry.ts';
 import { createPuzzleMenus } from '../src/features/scramble/puzzleMenu.ts';
 import { puzzleFor, scrambleMeta } from '../src/features/scramble/puzzleMenuView.ts';
 import { timer, State as TimerState } from './timer.js';
@@ -253,8 +256,6 @@ function showDailyStreakModal(options = undefined) {
 }
 
 let currentScramble = '';
-let scrambleUiRequestId = 0;
-let pendingScrambleRequest = null;
 let sessionPuzzleRequestId = 0;
 let currentSortCol = null;
 let currentSortDir = null; // 'asc' or 'desc'
@@ -808,6 +809,7 @@ window.addEventListener('pagehide', (event) => {
     disposeSessionControls?.();
     menus.dispose();
     puzzleMenus.dispose();
+    foreground.dispose();
     sessions?.dispose();
     updates.dispose();
     void buildPanel?.then(dispose => dispose?.());
@@ -2786,9 +2788,8 @@ function syncGraphFullscreenButton() {
 function applyBattleScramble(scramble) {
     const nextScramble = String(scramble ?? '').trim();
     if (!nextScramble) return;
-    currentScramble = nextScramble;
     setCurrentScramble(nextScramble);
-    updateScrambleUI(nextScramble);
+    foreground.replace(nextScramble);
 }
 
 function syncBattleScrambleDisplay(state = battleManager.getState()) {
@@ -2899,7 +2900,7 @@ async function finalizeDeferredBattleSolveUiRefresh() {
     const currentStats = statsCache.getStats();
     maybeShowNewBestAlert(previousStats, currentStats);
     refreshUI();
-    await loadNewScramble();
+    await foreground.draw();
 }
 
 function escapeHtml(value) {
@@ -3412,7 +3413,7 @@ function renderBattleUi(state = battleManager.getState()) {
 }
 
 function beginBattleMode(initialType = getSelectedScrambleType()) {
-    discardPendingScramble();
+    foreground.discard();
     if (!isBattleEnvironmentActive) {
         battleRestoreScrambleType = getSelectedScrambleType();
     }
@@ -3438,7 +3439,7 @@ async function restoreAfterBattle() {
 
     const state = timer.getState();
     if (state !== 'running' && state !== 'holding' && state !== 'ready' && !isInspectionState(state)) {
-        await loadNewScramble();
+        await foreground.draw();
     }
 }
 
@@ -4773,7 +4774,7 @@ async function commitSolve(elapsed, penalty = null, { scramble = readScrambleCon
         }
     }
     statsCache.append(solve, sessionManager.getStatsMutationGeneration());
-    const nextScramblePromise = loadNewScramble();
+    const nextScramblePromise = foreground.draw();
     syncStatsCacheWithFilteredSolves();
     const currentStats = statsCache.getStats();
     maybeShowNewBestAlert(previousStats, currentStats);
@@ -4836,7 +4837,8 @@ function handleManualTimeEntryEnter() {
 
     if (!isPersistentTypingEntryModeEnabled()) return;
 
-    void loadNextScramble({ preserveManualTimeFocus: true });
+    // Enter already keeps the input focused. Completion must respect later focus changes.
+    void foreground.next();
 }
 
 function applyCachedTransform(el, stateKey, transform) {
@@ -6409,7 +6411,7 @@ function initTrainerCasesModal() {
             return current() && getSelectedScrambleType() === type;
         },
         async reload(type) {
-            if (canUseAppControls() && getSelectedScrambleType() === type && !battleManager.isJoined()) await reloadScrambleForSelectedType();
+            if (getSelectedScrambleType() === type) await foreground.reload();
         },
         confirmDiscard: async () => (await customConfirmChoice('Discard unsaved case selection changes?', {
             cancelLabel: 'Keep editing', okLabel: 'Discard changes', okValue: true,
@@ -6509,14 +6511,26 @@ async function init() {
     if (sessionManager.getSessions().some((session) => session?.scrambleType === '444')) {
         void preloadScrambleEngines(getSelectedScrambleType(), { preCache444: true });
     }
-    const shouldLoadInitialScramble = !syncInitialScrambleUI();
-    if (shouldLoadInitialScramble) {
-        // Kick off initial scramble immediately without waiting for secondary UI/modal wiring
-        void loadNewScramble();
-    }
+    // Start generation without waiting for secondary UI and modal wiring.
+    const initialScramble = getCurrentScramble();
+    if (initialScramble) foreground.replace(initialScramble);
+    else void foreground.draw();
     initInteractionGuards();
     initModal(canUseAppControls, menus.closeAll);
-    setModalRetryHandler(retrySolveFromDetail);
+    setModalRetryHandler(createSolveRetry({
+        foreground,
+        allowed: canUseAppControls,
+        captureInteraction: interactions.capture,
+        battleLocked,
+        activeSession: () => sessionManager.getActiveSessionId(),
+        sessionType: () => sessionManager.getActiveSessionScrambleType(),
+        selectPuzzle: (id, type, shouldApply) => sessionManager.setSessionScrambleType(id, type, { shouldApply }),
+        retrySolveScramble,
+        currentText: getCurrentScramble,
+        returnToTimer() {
+            if (mobileViewportQuery.matches) setActiveMobilePanel('timer');
+        },
+    }));
     initSessions();
     disposeSessionControls = mountSessionControls(sessions, menus.selects);
     initSaveRecoveryNotice();
@@ -7304,11 +7318,13 @@ function initCameraBackgroundToggleButton() {
 }
 
 // ──── Scramble ────
+const battleLocked = () => battleManager.isJoined() || isBattleEnvironmentActive;
+const foregroundView = createForegroundView(getEl('scramble-text'), () => renderScrambleText(currentScramble));
 const puzzleMenus = createPuzzleMenus({
     allowed: canUseAppControls,
     captureInteraction: interactions.capture,
-    battleLocked: () => battleManager.isJoined() || isBattleEnvironmentActive,
-    loading: () => getEl('scramble-text').classList.contains('loading'),
+    battleLocked,
+    loading: foregroundView.loading,
     coarse: () => coarsePointerQuery.matches,
     currentType: getSelectedScrambleType,
     selectedCount: (id) => getTrainerCaseSelection(id).length,
@@ -7316,7 +7332,7 @@ const puzzleMenus = createPuzzleMenus({
     apply: (type) => applyActiveSessionScrambleType(type, { loadScramble: false }),
     reload() {
         setScrambleActionsVisible(false);
-        return reloadScrambleForSelectedType();
+        return foreground.reload();
     },
 });
 const menus = createMenus({
@@ -7359,33 +7375,24 @@ function syncScrambleTypeControls(type = getSelectedScrambleType()) {
     }
 }
 
-async function retrySolveFromDetail(solve, type, { shouldApply = () => true } = {}) {
-    if (battleManager.isJoined() || isBattleEnvironmentActive) {
-        return 'Leave battle mode to retry a solve.';
-    }
-    if (!canUseAppControls()) return 'Stop the timer before retrying a solve.';
-    const sessionId = sessionManager.getActiveSessionId();
-    const requestId = scrambleUiRequestId;
-    const eligible = interactions.capture();
-    const canRetry = () => eligible() && shouldApply() && requestId === scrambleUiRequestId
-        && sessionId === sessionManager.getActiveSessionId()
-        && canUseAppControls() && !battleManager.isJoined() && !isBattleEnvironmentActive;
-    // Cancelled selections restore the session's persisted puzzle as well as
-    // leaving the active scramble and its history intact.
-    if (sessionId) await sessionManager.setSessionScrambleType(sessionId, type, { shouldApply: canRetry });
-    if (!canRetry()) return 'Retry is unavailable right now.';
-    if (sessionId !== sessionManager.getActiveSessionId()
-        || sessionManager.getActiveSessionScrambleType() !== type) {
-        return 'Could not select the puzzle. Please try again.';
-    }
-    if (!retrySolveScramble(solve, type)) return 'This solve has no scramble to retry.';
-    ++scrambleUiRequestId;
-    updateScrambleUI(getCurrentScramble());
-    if (mobileViewportQuery.matches) setActiveMobilePanel('timer');
-    return true;
-}
+const foreground = createForeground({
+    allowed: canUseAppControls,
+    battle: () => battleManager.isJoined() ? 'joined' : isBattleEnvironmentActive ? 'joining' : 'local',
+    showBattle: syncBattleScrambleDisplay,
+    selectedType: getSelectedScrambleType,
+    initializingSolver: isScrambleTypeInitializingSolver,
+    puzzleLabel: getScrambleGeneratorTypeLabel,
+    generate: getScramble,
+    next: getNextScramble,
+    cancelPending: cancelPendingScramble,
+    closePuzzles: puzzleMenus.close,
+    ...foregroundView,
+    hasScramble: () => Boolean(currentScramble),
+    resetDisplay: resetScrambleDisplay,
+    showScramble: updateScrambleUI,
+});
 
-async function reloadScrambleForSelectedType() {
+function resetScrambleDisplay() {
     const textEl = document.getElementById('scramble-text');
     const prevBtn = document.getElementById('btn-prev-scramble');
 
@@ -7398,7 +7405,6 @@ async function reloadScrambleForSelectedType() {
     renderScramblePreviewDisplays('');
     if (prevBtn) prevBtn.disabled = true;
     scheduleViewportLayoutSync();
-    await loadNewScramble();
 }
 
 async function applyActiveSessionScrambleType(nextType, {
@@ -7407,15 +7413,15 @@ async function applyActiveSessionScrambleType(nextType, {
     shouldApply = null,
 } = {}) {
     if (!canUseAppControls()) return false;
-    if (!allowWhileLoading && document.getElementById('scramble-text')?.classList.contains('loading')) return false;
-    if (battleManager.isJoined() || isBattleEnvironmentActive || sessionManager.isReplacingSession()) return false;
+    if (!allowWhileLoading && foregroundView.loading()) return false;
+    if (battleLocked() || sessionManager.isReplacingSession()) return false;
 
     const activeSessionId = sessionManager.getActiveSessionId();
     if (activeSessionId) {
         const requestId = ++sessionPuzzleRequestId;
         const current = () => activeSessionId === sessionManager.getActiveSessionId()
             && requestId === sessionPuzzleRequestId && canUseAppControls()
-            && !battleManager.isJoined() && !isBattleEnvironmentActive && (!shouldApply || shouldApply());
+            && !battleLocked() && (!shouldApply || shouldApply());
         try {
             await sessionManager.setSessionScrambleType(activeSessionId, nextType, { shouldApply: current });
         } catch (error) {
@@ -7432,7 +7438,7 @@ async function applyActiveSessionScrambleType(nextType, {
     syncScrambleTypeControls(nextType);
 
     if (loadScramble && changed) {
-        await reloadScrambleForSelectedType();
+        await foreground.reload();
     }
 
     return changed;
@@ -7444,98 +7450,10 @@ async function syncScrambleTypeWithActiveSession({ loadScramble = false } = {}) 
     syncScrambleTypeControls(nextType);
 
     if (loadScramble && changed) {
-        await reloadScrambleForSelectedType();
+        await foreground.reload();
     }
 
     return changed;
-}
-
-// Invalidate both foreground revisions without stopping queue replenishment.
-function discardPendingScramble() {
-    const request = pendingScrambleRequest;
-    if (request?.id !== scrambleUiRequestId) return null;
-    pendingScrambleRequest = null;
-    ++scrambleUiRequestId;
-    cancelPendingScramble();
-    return request;
-}
-
-async function loadNewScramble() {
-    const el = document.getElementById('scramble-text');
-    const requestId = ++scrambleUiRequestId;
-    if (battleManager.isJoined()) {
-        if (battleManager.hasPendingSolveUpload()) {
-            renderMutedScrambleMessage('Uploading battle solve');
-            return '';
-        }
-        if (battleManager.isWaitingForOthers()) {
-            renderMutedScrambleMessage('Waiting for everyone to finish');
-            return '';
-        }
-
-        const battleScramble = battleManager.getCurrentScramble();
-        if (battleScramble) {
-            applyBattleScramble(battleScramble);
-            return battleScramble;
-        }
-
-        renderMutedScrambleMessage('Waiting for room scramble');
-        return '';
-    }
-
-    const requestedType = getSelectedScrambleType();
-    const isInitializingHeavySolver = isScrambleTypeInitializingSolver(requestedType);
-    const loadingLabel = isInitializingHeavySolver
-        ? `Initializing ${getScrambleGeneratorTypeLabel(requestedType)} solver...`
-        : 'Generating...';
-
-    let loadingTimer = window.setTimeout(() => {
-        if (requestId !== scrambleUiRequestId) return;
-        clearStructuredScrambleLayout(el);
-        el.textContent = loadingLabel;
-        el.classList.add('loading');
-    }, 120);
-
-    try {
-        pendingScrambleRequest = { id: requestId, kind: 'draw', type: requestedType };
-        const nextScramble = await getScramble();
-        if (requestId !== scrambleUiRequestId || nextScramble == null) return '';
-        currentScramble = nextScramble;
-        updateScrambleUI(nextScramble);
-    } catch (error) {
-        if (requestId !== scrambleUiRequestId) return '';
-        console.error('Failed to load scramble:', error);
-        showScrambleRetry(el, requestId);
-    } finally {
-        if (pendingScrambleRequest?.id === requestId) pendingScrambleRequest = null;
-        window.clearTimeout(loadingTimer);
-    }
-}
-
-function showScrambleRetry(el, requestId) {
-    clearStructuredScrambleLayout(el);
-    el.classList.remove('loading');
-    el.textContent = 'Scrambler unavailable. Check your connection or apply any update. ';
-    const retry = document.createElement('button');
-    retry.type = 'button';
-    retry.className = 'btn btn-primary';
-    retry.textContent = 'Retry';
-    retry.addEventListener('click', (event) => {
-        event.stopPropagation();
-        if (requestId !== scrambleUiRequestId || !canUseAppControls()
-            || battleManager.isJoined() || isBattleEnvironmentActive) return;
-        retry.disabled = true;
-        void loadNewScramble();
-    });
-    el.append(retry);
-}
-
-function syncInitialScrambleUI() {
-    const initialScramble = getCurrentScramble();
-    if (!initialScramble) return false;
-
-    updateScrambleUI(initialScramble);
-    return true;
 }
 
 function clearStructuredScrambleLayout(el) {
@@ -7547,6 +7465,7 @@ function renderMutedScrambleMessage(message) {
     const el = getEl('scramble-text');
     if (!el) return;
 
+    foreground.discard();
     currentScramble = '';
     setCurrentScramble('');
     clearStructuredScrambleLayout(el);
@@ -7669,48 +7588,6 @@ function updateScrambleUI(scrambleStr) {
     scheduleViewportLayoutSync();
 }
 
-async function loadNextScramble({ preserveManualTimeFocus = false } = {}) {
-    if (!canUseAppControls()) return false;
-    const refocusManualInput = () => {
-        if (canUseAppControls() && preserveManualTimeFocus && isManualTimeEntryActive() && isPersistentTypingEntryModeEnabled()) {
-            focusManualTimeInput();
-        }
-    };
-    const textEl = getEl('scramble-text');
-
-    if (!textEl || textEl.classList.contains('loading') || battleManager.isJoined() || isBattleEnvironmentActive) {
-        refocusManualInput();
-        return false;
-    }
-
-    puzzleMenus.close();
-    const requestId = ++scrambleUiRequestId;
-
-    const loadingTimer = window.setTimeout(() => {
-        if (requestId !== scrambleUiRequestId) return;
-        clearStructuredScrambleLayout(textEl);
-        textEl.textContent = 'Generating...';
-        textEl.classList.add('loading');
-    }, 120);
-
-    try {
-        pendingScrambleRequest = { id: requestId, kind: 'next' };
-        const nextScramble = await getNextScramble();
-        if (requestId !== scrambleUiRequestId || nextScramble == null) return false;
-        updateScrambleUI(nextScramble);
-        return true;
-    } catch (error) {
-        if (requestId !== scrambleUiRequestId) return false;
-        console.error('Failed to load next scramble:', error);
-        showScrambleRetry(textEl, requestId);
-        return false;
-    } finally {
-        if (pendingScrambleRequest?.id === requestId) pendingScrambleRequest = null;
-        window.clearTimeout(loadingTimer);
-        refocusManualInput();
-    }
-}
-
 function copyCurrentScrambleToClipboard() {
     const textEl = getEl('scramble-text');
     if (!textEl || textEl.classList.contains('loading')) return;
@@ -7817,9 +7694,8 @@ function initScrambleControls() {
                 }
                 const trimmed = val.trim();
                 if (trimmed !== currentScramble) {
-                    discardPendingScramble();
                     setCurrentScramble(trimmed);
-                    updateScrambleUI(trimmed);
+                    foreground.replace(trimmed);
                 } else {
                     renderScramblePreviewDisplays(currentScramble);
                 }
@@ -7846,9 +7722,8 @@ function initScrambleControls() {
         inputEl.style.display = 'none';
 
         if (canUseAppControls() && val !== currentScramble) {
-            discardPendingScramble();
             setCurrentScramble(val);
-            updateScrambleUI(val);
+            foreground.replace(val);
         } else {
             // Restore visualizer if it was changed during input
             renderScramblePreviewDisplays(currentScramble);
@@ -7886,14 +7761,11 @@ function initScrambleControls() {
         if (textEl.classList.contains('loading')) return;
         puzzleMenus.close();
         const s = getPrevScramble();
-        if (s !== null) {
-            discardPendingScramble();
-            updateScrambleUI(s);
-        }
+        if (s !== null) foreground.replace(s);
     });
 
     nextBtn.addEventListener('click', () => {
-        void loadNextScramble();
+        void foreground.next();
     });
 
     menus.listenForPuzzleDismissal((target) => {
@@ -9695,22 +9567,7 @@ function takeTimerInput() {
         suspendedDialogs = Array.from(document.querySelectorAll('.modal-overlay.active:not([inert]), .settings-overlay.active:not([inert])'));
         for (const dialog of suspendedDialogs) dialog.inert = true;
     }
-    const interrupted = discardPendingScramble();
-    if (interrupted) {
-        // Remember initial draws, puzzle changes, advancement and Retry.
-        // An optional Next never schedules a replacement on cancellation.
-        if (interrupted.kind === 'draw') {
-            pendingScrambleRequest = { id: scrambleUiRequestId, kind: 'interrupted', type: interrupted.type };
-        }
-        const text = getEl('scramble-text');
-        if (interrupted.kind === 'next' && !currentScramble) {
-            // Next can also be requested from the initial failure screen.
-            showScrambleRetry(text, scrambleUiRequestId);
-        } else if (currentScramble && (text.classList.contains('loading') || text.querySelector('button'))) {
-            renderScrambleText(currentScramble);
-            text.classList.remove('loading');
-        }
-    }
+    foreground.interrupt();
 }
 
 function onTimerStateChange(state, previous) {
@@ -9719,17 +9576,8 @@ function onTimerStateChange(state, previous) {
     if (!active && !allowsAppInteraction(previous)) {
         for (const dialog of suspendedDialogs) dialog.inert = false;
         suspendedDialogs = [];
-        // Inspection cancellation can restore STOPPED too. Only a stop from
-        // RUNNING is followed by commitSolve's own advancement.
-        const request = pendingScrambleRequest;
-        if (request?.kind === 'interrupted') {
-            pendingScrambleRequest = null;
-            const completed = previous === TimerState.RUNNING && state === TimerState.STOPPED;
-            if (!completed && request.id === scrambleUiRequestId && request.type === getSelectedScrambleType()
-                && !battleManager.isJoined() && !isBattleEnvironmentActive) {
-                void loadNewScramble();
-            }
-        }
+        const completed = previous === TimerState.RUNNING && state === TimerState.STOPPED;
+        foreground.release(completed ? 'completed' : 'cancelled');
     }
     if (state === TimerState.RUNNING && previous !== state) runningScramble = readScrambleContext();
     syncInspectionSpeechUnlockPromptVisibility();
@@ -13282,7 +13130,7 @@ function initBattleControls() {
         battlePendingCreateRoomId = '';
         closeBattleCreateOverlay();
         syncBattleScrambleType(battleManager.getScrambleType());
-        void loadNewScramble();
+        void foreground.draw();
     };
 
     settingsOpenButton?.addEventListener('click', () => {
@@ -13866,9 +13714,9 @@ function onSessionChanged() {
             ? ''
             : battleManager.getCurrentScramble();
         if (scramble) {
-            updateScrambleUI(scramble);
+            foreground.replace(scramble);
         } else {
-            void loadNewScramble();
+            void foreground.draw();
         }
         return;
     }
