@@ -230,6 +230,35 @@ test('replacement read failure precedes deletion, failed preference after commit
 
 test.describe('touch', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test('floating mobile solve destination stays accessible through resize and Escape', async ({
+    app: page,
+  }) => {
+    const first = await selectedSessionId(page);
+    const stats = page.locator('.mobile-panel-tab[data-mobile-panel=stats]');
+    await stats.tap();
+    await create(page, 2);
+    await page.locator('.mobile-panel-tab[data-mobile-panel=timer]').tap();
+    await ready(page);
+    await start(page);
+    await stop(page);
+    await stats.tap();
+    await page.locator('#solves-tbody .solve-time-cell').first().tap();
+    const move = page.locator('#modal-mobile-session-btn');
+    const target = page.locator('.floating-move-session-dropdown.open [role=option]');
+    await move.tap();
+    await expect(target).toHaveAttribute('data-session-id', first);
+    await expect(target).toBeInViewport({ ratio: 1 });
+    await page.setViewportSize({ width: 393, height: 852 });
+    await expect(target).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press('Escape');
+    await expect(move).toHaveAttribute('aria-expanded', 'false');
+    await move.tap();
+    await target.tap();
+    await expect(page.locator('#session-select-dropdown [role=option]').first()).toHaveText(
+      'Session 1 (1)',
+    );
+  });
+
   test('mobile selection and inspection keep the committed session through a delayed read', async ({
     app: page,
   }) => {
@@ -257,30 +286,40 @@ test.describe('touch', () => {
   });
 });
 
-async function hardwareInput(page: Page, mode: string) {
+type HardwareState = 'idle' | 'holding' | 'ready' | 'running' | 'stopped' | 'inspecting';
+
+async function hardwareInput(page: Page, mode: string, inspection = false) {
   await page.evaluate(
-    (timeEntryMode) => localStorage.setItem('cubetimer_settings', JSON.stringify({ timeEntryMode })),
-    mode,
+    (settings) => localStorage.setItem('cubetimer_settings', JSON.stringify(settings)),
+    { timeEntryMode: mode, inspectionTime: inspection ? 'a' : 'off' },
   );
   const module = page.waitForResponse((response) => response.url().includes('/hardware-' + mode + '-'));
   await page.reload();
   await ready(page);
   const url = (await module).url();
   // Use the built input's public emitter without opening a microphone or pairing hardware.
-  return (running: boolean) =>
+  return (state: HardwareState) =>
     page.evaluate(
-      async ({ url, mode, running }) => {
+      async ({ url, mode, state }) => {
         const input = await import(url);
+        const running = state === 'running';
+        const timeMs = running ? 100 : state === 'stopped' ? 1234 : 0;
         if (mode === 'stackmat') {
-          input.stackmatInput.emit('packet', { on: true, running, timeMs: running ? 100 : 1234 });
-        } else {
-          input.bluetoothTimerInput.emit('event', {
-            state: running ? 3 : 4,
-            solveTime: running ? 100 : 1234,
+          input.stackmatInput.emit('packet', {
+            on: true,
+            running,
+            timeMs,
+            leftHand: state === 'holding',
+            rightHand: state === 'holding',
+            greenLight: state === 'ready',
+            signalHeader: state === 'inspecting' ? 'L' : ' ',
           });
+        } else {
+          const states = { idle: 5, holding: 6, ready: 1, running: 3, stopped: 4, inspecting: 8 };
+          input.bluetoothTimerInput.emit('event', { state: states[state], solveTime: timeMs });
         }
       },
-      { url, mode, running },
+      { url, mode, state },
     );
 }
 
@@ -311,9 +350,9 @@ async function interruptTrainerConfirmation(page: Page, mode: string) {
   async function interrupt() {
     await time.click();
     await expect(discard).toBeVisible();
-    await packet(true);
+    await packet('running');
     await expect(page.locator('#timer-display')).toHaveAttribute('data-timer-state', 'running');
-    await packet(false);
+    await packet('stopped');
     await expect(page.locator('#timer-display')).toHaveAttribute('data-timer-state', 'stopped');
   }
   await interrupt();
@@ -350,7 +389,136 @@ test('Escape restores the same trainer solve across repeated interruptions', asy
   await expect(page.locator('#btn-session-select')).toContainText('Session 1 (3)');
 });
 
+test('cached pagehide keeps guards live and final pagehide retires a suspended run', async ({
+  app: page,
+}) => {
+  const packet = await hardwareInput(page, 'stackmat');
+  const prompt = page.locator('#prompt-overlay');
+  const hide = (persisted: boolean) =>
+    page.evaluate(
+      (persisted) => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted })),
+      persisted,
+    );
+  const canClick = () =>
+    page.evaluate(() => {
+      const button = document.createElement('button');
+      document.body.append(button);
+      const allowed = button.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+      button.remove();
+      return allowed;
+    });
+  await page.locator('#btn-rename-session').click();
+  await hide(true);
+  await packet('running');
+  await expect(prompt).toHaveJSProperty('inert', true);
+  await expect(page.locator('#session-select-menu')).toHaveJSProperty('inert', true);
+  expect(await canClick()).toBe(false);
+  await hide(false);
+  await hide(false);
+  await expect(prompt).toHaveJSProperty('inert', false);
+  await expect(page.locator('#session-select-menu')).toHaveJSProperty('inert', false);
+  expect(await canClick()).toBe(true);
+  await page.evaluate(() => history.replaceState({ owner: 'retired' }, ''));
+  // Hardware still drives the engine. Retired subscriptions cannot take
+  // another marker, suspend this prompt or turn either stop into a solve.
+  await packet('stopped');
+  await packet('running');
+  await expect(page.locator('#timer-display')).toHaveAttribute('data-timer-state', 'running');
+  await expect(prompt).toHaveJSProperty('inert', false);
+  await expect(page.locator('body')).not.toHaveClass(/solving/);
+  await packet('stopped');
+  expect(await page.evaluate(() => history.state)).toEqual({ owner: 'retired' });
+  await expect(page.locator('#solve-count')).toHaveText('solve: 0/0');
+  await page.reload();
+  await ready(page);
+  await expect(page.locator('#btn-session-select')).toContainText('Session 1 (0)');
+});
+
+test('hardware inspection Escape restores Settings and keeps its Back marker', async ({ app: page }) => {
+  const packet = await hardwareInput(page, 'bluetooth', true);
+  await page.locator('#btn-settings').click();
+  const settings = page.locator('#settings-overlay');
+  await expect(settings).toBeVisible();
+  const before = await page.evaluate(() => history.state);
+  expect(before).toMatchObject({ isBackIntercepted: true });
+  for (const state of ['inspecting', 'holding', 'ready', 'ready'] as const) {
+    await packet(state);
+    await expect(settings).toHaveJSProperty('inert', true);
+  }
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#timer-display')).toHaveAttribute('data-timer-state', 'idle');
+  await expect(settings).toHaveJSProperty('inert', false);
+  await expect(settings).toBeVisible();
+  expect(await page.evaluate(() => history.state)).toEqual(before);
+  await page.goBack();
+  await expect(settings).toBeHidden();
+});
+
 for (const mode of ['stackmat', 'bluetooth']) {
+  for (const rename of [false, true]) {
+    test(
+      mode + ' repeated packets commit only a real run' + (rename ? ' behind Rename' : ''),
+      async ({ app: page }) => {
+        const packet = await hardwareInput(page, mode);
+        const text = page.locator('#scramble-text');
+        const original = await text.innerText();
+        const prompt = page.locator('#prompt-overlay');
+        const input = page.locator('#prompt-input');
+        const session = page.locator('#btn-session-select');
+        if (rename) {
+          await page.locator('#btn-rename-session').click();
+          await input.fill('My draft');
+          await page.evaluate(() => {
+            history.replaceState({ ...history.state, owner: 'Rename' }, '');
+            const overlay = document.createElement('div');
+            overlay.className = 'settings-overlay active';
+            overlay.id = 'already-inert';
+            overlay.inert = true;
+            document.body.append(overlay);
+          });
+        }
+        const marker = () => page.evaluate(() => ({ length: history.length, state: history.state }));
+        const before = await marker();
+        if (rename) expect(before.state).toMatchObject({ isBackIntercepted: true });
+        for (const state of [
+          'holding',
+          'ready',
+          'stopped',
+          'idle',
+          'holding',
+          'ready',
+          'running',
+          'stopped',
+        ] as const) {
+          await packet(state);
+          if (state !== 'idle') await packet(state);
+          await expect(page.locator('#timer-display')).toHaveAttribute('data-timer-state', state);
+          if (rename) {
+            const reserved = state !== 'idle' && state !== 'stopped';
+            await expect(prompt).toHaveJSProperty('inert', reserved);
+            await expect(page.locator('#already-inert')).toHaveJSProperty('inert', true);
+            if (reserved) {
+              await page.keyboard.press('Enter');
+              await expect(input).not.toBeFocused();
+            }
+            await expect(prompt).toHaveClass(/active/);
+            await expect(input).toHaveValue('My draft');
+            expect(await marker()).toEqual(before);
+          }
+          if (state === 'idle' || state === 'running') {
+            await expect(session).toContainText('Session 1 (0)');
+            await expect(text).toHaveText(original);
+          }
+        }
+        if (rename) await page.locator('#prompt-btn-cancel').click();
+        else await expect.poll(async () => (await marker()).state?.isBackIntercepted).toBeFalsy();
+        await expect(session).toContainText('Session 1 (1)');
+        await page.locator('#btn-prev-scramble').click();
+        await expect(text).toHaveText(original);
+      },
+    );
+  }
+
   for (const action of ['Back', 'Keep editing']) {
     test(
       mode + ' restores the trainer after interrupted confirmation via ' + action,
@@ -399,20 +567,20 @@ for (const mode of ['stackmat', 'bluetooth']) {
       await interceptHydration(page);
       await removeActive(page);
       await paused(page);
-      await packet(true);
+      await packet('running');
       await expect(page.locator('#hardware-timer-alert')).toContainText('Reset the timer');
       await release(page);
       await expect(page.locator('#btn-session-select')).toBeEnabled();
-      await packet(true);
-      await packet(false);
+      await packet('running');
+      await packet('stopped');
       await expect(page.locator('#btn-session-select')).toContainText('Session 1 (0)');
       await page.locator('#btn-rename-session').click();
       await page.locator('#prompt-input').fill('Suspended');
-      await packet(true);
+      await packet('running');
       await expect(page.locator('#timer-display')).toHaveAttribute('data-timer-state', 'running');
       await page.keyboard.press('Enter');
       await expect(page.locator('#prompt-input')).not.toBeFocused();
-      await packet(false);
+      await packet('stopped');
       await page.locator('#prompt-btn-cancel').click();
       await expect(page.locator('#btn-session-select')).toContainText('Session 1 (1)');
     },
@@ -456,7 +624,7 @@ for (const mode of ['stackmat', 'bluetooth']) {
         await interceptHydration(page);
         await time.click();
         await paused(page);
-        await packet(true);
+        await packet('running');
         await expect(timer).toHaveAttribute('data-timer-state', 'running');
         await expect(trainer).toHaveJSProperty('inert', true);
         expect(await historySnapshot()).toEqual(before);
@@ -467,7 +635,7 @@ for (const mode of ['stackmat', 'bluetooth']) {
           await expect(modal).toBeHidden();
           await expect(timer).toHaveAttribute('data-timer-state', 'running');
         }
-        await packet(false);
+        await packet('stopped');
         await expect(timer).toHaveAttribute('data-timer-state', 'stopped');
         await expect(page.locator('#btn-session-select')).toContainText('Session 2 (1)');
         if (timing === 'after') {
@@ -629,6 +797,9 @@ test('search blocks session deletion and tracks counts through bulk move and del
   await destinations.click();
   await expect(page.locator('#btn-session-select')).toContainText('Session 2 (0)');
   await expect(destinations).toHaveText(['Session 1 (1)']);
+  await expect(page.locator('#search-bulk-move-select')).toHaveValue('');
+  await expect(page.locator('#btn-search-bulk-move')).toContainText('Move to...');
+  await expect(destinations).toHaveAttribute('aria-selected', 'false');
   await page.keyboard.press('Alt+ArrowUp');
   await expect(page.locator('#btn-mobile-session-select')).toContainText('Session 1 (1)');
   await expect(destinations).toHaveText(['Session 2 (0)']);
@@ -934,6 +1105,15 @@ test('duplicate labels keep distinct committed IDs and solve-detail move destina
   await move.click();
   const target = page.locator('.floating-move-session-dropdown.open [role=option]');
   await expect(target).toHaveAttribute('data-session-id', second);
+  await expect(target).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  await expect(move).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('#modal-overlay')).toHaveClass(/active/);
+  await move.click();
+  await page.locator('#modal-title').click();
+  await expect(target).toHaveCount(0);
+  await expect(move).toHaveAttribute('aria-expanded', 'false');
+  await move.click();
   await target.click();
   await expect(move).toHaveAttribute('aria-expanded', 'false');
   await expect(page.locator('#session-select-dropdown [role=option]')).toHaveText([

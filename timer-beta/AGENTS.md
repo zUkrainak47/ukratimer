@@ -18,7 +18,7 @@ Open `/timer-beta/` on the printed origin. Stop the dev server before verificati
 
 ## Ownership
 
-- Start with [ARCHITECTURE.md](ARCHITECTURE.md) and [REFACTOR_ROADMAP.md](REFACTOR_ROADMAP.md). Use `src/features/trainers` as the first working example.
+- Start with [ARCHITECTURE.md](ARCHITECTURE.md) and [REFACTOR_ROADMAP.md](REFACTOR_ROADMAP.md). For Phase 2B decisions, scope and targeted checks, see [PHASE_2B.md](PHASE_2B.md). Use `src/features/trainers` as the first working example.
 - Keep shared definitions and pure validation in `src/domain`. Put browser and format adapters in `src/infrastructure`. Compose in `src/app` or the small integration point in legacy `js/app.js`.
 - Put new behavior in a feature folder with a typed API, local state and explicit dependencies. Keep Svelte at the view boundary. Dispose observers, subscriptions and pending work. Recheck ownership after awaits.
 - Protect timing. Avoid reactive timer ticks, eager catalogue initialization and full-session scans on input paths. Preserve worker pooling, request revisions, preview caches and lazy sessions.

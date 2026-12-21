@@ -1,5 +1,54 @@
 # UkraTimer migration handoff
 
+## Phase 2B current work
+
+The accepted starting point is `b6b7036`. Session integration and startup stabilization through Phase 2A.2b.1 were independently accepted, merged and deployed through PR #6. See the [Phase 2B plan](PHASE_2B.md) for the assessment, sequencing decisions and acceptance criteria. This section tracks current progress.
+
+Release A groups the three independently accepted checkpoints on `codex/application-composition`. Acceptance here records the local decision. Check GitHub Actions and the live build for deployment status. Later release groups remain provisional.
+
+| Release | Checkpoint | Ownership transfer from the shell | Regression focus |
+| --- | --- | --- | --- |
+| A | 2B.1 accepted locally at `fb49a0f` | Shared coordination to `src/app/menus.ts`, native adapters to `src/infrastructure/customSelect.ts`, puzzle presentation and selection to `src/features/scramble` | `puzzleSelection.test.ts`, `menus.spec.ts`, `session.spec.ts`, `interactions.spec.ts` |
+| A | 2B.2a accepted locally at `8783097` | Foreground acquisition, interruption, recovery, generation Retry and solve-detail retry to `src/features/scramble` | `foreground.test.ts`, `interactions.spec.ts`, `menus.spec.ts`, `scramble-request-race.test.mjs`, `solve-retry.test.mjs` |
+| A | 2B.2b accepted locally | Timer transitions and running snapshot to `src/app/timerInteractions.ts`, input guards, menu inertness and dialog suspension to `src/app/timerGuards.ts` | `timerInteractions.test.ts`, `timerGuards.test.ts`, interaction, session and menu browser suites |
+| B | 2B.3 | History markers and shared overlay coordination | Back and stacked overlays in application, session and trainer suites |
+| B | 2B.4 | Dialog lifetime, focus return and trainer integration | Trainer and solve-detail navigation, retry and tooltip tests |
+| C | 2B.5 | Application keyboard routing and shortcut dismissal | Session, interaction and trainer keyboard tests |
+| C | 2B.6 | Entry, startup, remaining construction, subscriptions and document teardown | Startup, application and update suites, full combined-site gate |
+
+**2B.1 is accepted locally on `codex/application-composition`.** Independent assessment passed 31 targeted Chromium tests and separate comparisons with `b6b7036` using delayed IndexedDB completion and worker requests. Manual checks passed on desktop and in a simulated mobile layout. Physical iPhone Safari and installed Home Screen testing remain outstanding.
+
+The [dropdown contract](ARCHITECTURE.md#dropdowns-and-puzzle-selection-phase-2b1) replaces the controller registry, native bindings, dismissal listeners, puzzle rendering, geometry and deferred menu handling in `js/app.js`. Six VM focus tests moved to built Chromium with real pointer and scroll assertions. Delayed IndexedDB delivery exposed stale reopening after dismissal or session selection and an obsolete subset after reopening the same root. The menu revision guards presentation while valid puzzle changes still load a scramble.
+
+**2B.2a is accepted locally at `8783097` on `codex/application-composition`.** Independent assessment and manual acceptance are complete. An isolated build passed 22 targeted Node tests, 17 foreground Vitest cases and 60 Chromium tests, including a separate rerun after a trace storage conflict. Five additional browser checks verified history navigation and solve replay under late worker replies, and persistence or compensation after delayed IndexedDB completion. A comparison with `fb49a0f` confirmed the typing focus fix with real worker replies.
+
+The [foreground contract](ARCHITECTURE.md#foreground-scrambles-phase-2b2a) transfers the request revision, pending purpose, delayed loading, stale completion checks, interruption record and recovery from `js/app.js` to `foreground.ts`. One acquisition path serves draws and explicit Next. `foregroundView.ts` owns the temporary message and Retry listener. `solveRetry.ts` checks foreground and modal ownership through real queued session puzzle persistence. The engine retains its separate history revision, worker pools and queues.
+
+The archived `fb49a0f` build reclaimed the hidden input after Escape, Rename, Search, supersession and failed Next. Typing `12` after the transfer put the digits in the timer instead of Rename or Search. Enter already retains focus, so the candidate removes deferred refocusing. All seven controlled typing scenarios passed in built Chromium, including ordinary entry and inspection. The controlled worker suite also checks cached and final pagehide and repeated mobile cancellation during a puzzle draw. Final teardown suppresses late generation while a delayed durable puzzle change survives reload. Ordinary menu dismissal and replacement still allow the required draw.
+
+**2B.2a verification.** Node 24.15.0 passed 29 regular tests and the default `npm run verify` gate with zero TypeScript/Svelte diagnostics, ESLint, Prettier, 186 beta Node tests, 88 Vitest cases, the static build and 135 Playwright tests. The seven solve-retry VM cases now call the typed API with the real manager and history, plus one metadata case. Added 17 Vitest cases and nine built browser tests. Earlier parallel runs had intermittent update and FTO timeouts. A mobile test also crossed the hold threshold between driver calls. It now sends the press and release in one browser task and checks both states. The corrected suite passed with one and three workers.
+
+An existing preview remained on IPv6 port 4173. Verification used a separate copy with matching sources, dependencies, Git inventory and IPv4 loopback. The combined site passed validation of 169 files, four site tests and offline smoke. Chromium emulation and synthetic hardware and battle checks leave physical Safari, installed iPhone, hardware and live battle acceptance outstanding.
+
+**2B.2b is accepted locally, including the short landscape dismissal correction.** Independent assessment covered 30 typed tests, 78 browser regressions, repeated hardware events, delayed startup and simulated battle uploads. Manual testing identified the puzzle list jump and confirmed the correction. Independent follow-up passed 14 targeted browser tests and verified stable scroll position and no downward jump at all four sizes below. The [interaction contract](ARCHITECTURE.md#timer-interaction-coordination-phase-2b2b) retires `initInteractionGuards`, `takeTimerInput`, the menu and suspended-dialog collections, running snapshot and transition classification from `js/app.js`. The typed owners control the four capture listeners and three timer subscriptions. The engine still owns timing, the policy owns live eligibility and foreground owns recovery.
+
+The shell still supplies session and puzzle operations, displayed scramble reads, presentation, hardware packet handling, solve commitment and battle integration. Keep history and ordinary Rename marker cleanup for 2B.3, dialog focus and trainer handoff for 2B.4, shortcut routing for 2B.5 and document composition for 2B.6. Starting before the first scramble can still record empty text.
+
+New tests cover transition order and duplicate states, manual Previous and trainer metadata, cancellation during a puzzle write, dynamic control protection, camera placement, intermediate menu fades, typing inspection, early multiphase DNF and final disposal. On `8783097` and the candidate, repeated synthetic Stackmat and Bluetooth preparation and stop packets recorded nothing before the real run. Each real run recorded one solve and preserved Rename contents and history. Tab prevented focus movement while reaching the engine as a stop key.
+
+**2B.2b puzzle dismissal correction.** In mobile Chromium, a timer touch or trigger tap expanded the scrolled list during dismissal. The bottom edge dropped 53 px at 568×320 and 667×375, 47 px at 844×390 and 0 px at 390×844. Scroll offset fell by the same amounts. Keeping the measured maximum height through the fade eliminated both shifts at all four sizes and preserved the 4 px upward transform. Two [built regressions](e2e/menus.spec.ts) check mid-fade geometry and hit testing, touch preparation through ready and reopening with the subset after rotating from 568×320 to 390×844.
+
+**2B.2b verification.** Node 24.15.0 passed 29 regular tests and the full `npm run verify` gate with zero TypeScript/Svelte diagnostics, ESLint, Prettier, 186 beta Node tests, 99 Vitest cases, the static build and 152 Playwright tests with three workers. Added 11 typed and 17 browser cases. No extraction tests needed replacement. Both new dismissal cases caught the 243 to 296 px expansion on the uncorrected build. All 60 built menu and interaction tests passed on the correction, including the Space fades. The existing Vite chunk-size warning remains. An isolated copy matched tracked and untracked inputs and used IPv4 loopback alongside the existing IPv6 preview. Combined-site validation passed for 169 files, four tests and offline smoke.
+
+Separate Chromium checks covered all eight planned viewport/input combinations across default and OLED. Both builds suppressed ghost clicks, allowed graph hover, expired a delayed trainer open and retained the known marker after ordinary Rename cancellation. Final pagehide during startup prevented late input wiring. A temporary battle fixture changed the visible scramble on running entry. Commitment kept the original PLL context, requested history release before upload and left a later Settings marker intact on completion. Physical Safari, installed Home Screen behavior, real hardware and live battle remain unverified.
+
+| Newline counts | Accepted `b6b7036` | Accepted local `fb49a0f` | 2B.1 change | Accepted local `8783097` | 2B.2a change | Accepted local 2B.2b | 2B.2b change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `js/app.js` | 18,338 | 17,697 | −641 | 17,545 | −152 | 17,462 | −83 |
+| Handwritten runtime JavaScript | 41,938 | 41,297 | −641 | 41,145 | −152 | 41,062 | −83 |
+
+See the [historical baseline and reproducible commands](PHASE_2B.md#measuring-retirement). Count newlines as in `wc -l` in beta runtime `.js` and `.mjs` under `js/` and `src/`, plus `sw.js`. Use tracked Git blobs for historical counts and working files including untracked additions for a candidate. Exclude tests, configuration, tooling, build output, `js/scramblers/cstimer-*.js`, `cstimer-trainer-cases.js`, `oll-cases.js`, `pll-cases.js`, `crypto-aes128.js`, `cube-display.js` and `subset-scramblers.js`. Include the handwritten worker, stats, storage and hardware adapters.
+
 ## Phase 1 delivered
 
 Baseline was clean at `6cd40d4`. Work is confined to the beta. The regular site, battle server and authentication worker remain unchanged.
@@ -66,7 +115,7 @@ Run `node --test tests/service-worker-update.test.mjs` and `npx vitest run src/a
 
 ## Phase 2A.2a typed session integration
 
-Independently assessed, manually accepted and committed locally as `f6b216b` on `codex/session-integration`. Merge and deployment are pending. The [typed session boundary](ARCHITECTURE.md#typed-session-integration-phase-2a2a) originally drove both legacy menus, actions, Alt navigation and recovery. Search and save recovery subscribe separately. Literal name rendering fixes the reproduced loss of markup-like text and decoding of entities. Shared prompt exits, focus and Back behavior are unchanged.
+Independently assessed and manually accepted as `f6b216b` on `codex/session-integration`. Merged and deployed with PR #6 at `b6b7036`. The [typed session boundary](ARCHITECTURE.md#typed-session-integration-phase-2a2a) originally drove both legacy menus, actions, Alt navigation and recovery. Search and save recovery subscribe separately. Literal name rendering fixes the reproduced loss of markup-like text and decoding of entities. Shared prompt exits, focus and Back behavior are unchanged.
 
 Run `node --test tests/session-operations.test.mjs` for real manager notifications, delayed ownership, partial success, lazy reads and recovery. Use `npx vitest run src/features/sessions` for controlled guards, dialogs, feedback, subscriber isolation and disposal. Run `npm run build` then `npx playwright test e2e/session.spec.ts --project=built` for the two menus, option reuse, literal names across reload, bulk operations, delayed and failed writes, synthetic hardware and recovery across two tabs. The update suite covers reload blocking until Retry save succeeds. Use disposable profiles. Run `node --test tests/*.test.mjs` at the repository root and `npm run verify` here for the full gate.
 
@@ -74,7 +123,7 @@ The local Node 24.15.0 gate passed with 29 regular Node tests, 190 beta Node tes
 
 ## Phase 2A.2a.1 active-solve safety
 
-Independently assessed, manually accepted and committed locally as `5247b12` on `codex/session-integration`. [The interaction contract](ARCHITECTURE.md#active-solve-interaction-safety-phase-2a2a1) covers the reproduced wrong-scramble saves, delayed foreground generation, dialog dismissal stops and hidden or unfaded menu hit targets.
+Independently assessed and manually accepted as `5247b12` on `codex/session-integration`. Merged and deployed with PR #6 at `b6b7036`. [The interaction contract](ARCHITECTURE.md#active-solve-interaction-safety-phase-2a2a1) covers the reproduced wrong-scramble saves, delayed foreground generation, dialog dismissal stops and hidden or unfaded menu hit targets.
 
 Independent assessment found lost automatic advancement and a disabled Retry after cancelled preparation. The correction tracks interrupted draws independently of the loading label and passed independent reassessment. Controlled worker tests cover hold, ready and inspection cancellation, a second completed solve, stale replies, explicit Next and recovery failure followed by a successful Retry.
 
@@ -86,9 +135,9 @@ Run `npx vitest run src/app/interactions.test.ts`, then `npm run build` and `npx
 
 ## Phase 2A.2b session control presentation
 
-Implemented locally over `5247b12`. Independent review accepted the architecture and interaction behavior and identified a pre-mount sizing regression addressed below. [Session presentation](ARCHITECTURE.md#session-control-presentation-phase-2a2b) now owns both selectors and all three actions. The shell shrank from 18,393 to 18,335 lines (−58). Removed `getSessionSelects`, `chooseSession`, `initSessionControls`, both native selects, duplicate option rendering, rollback, change dispatch, action bindings, the legacy presentation subscription and both generic registrations including the `onChoose` extension. Search builds its own destination options. Save recovery remains independent.
+Committed together with startup stabilization as `e4eb47c` over `5247b12` and deployed with PR #6. Independent review accepted the architecture and interaction behavior and identified a pre-mount sizing regression addressed below. [Session presentation](ARCHITECTURE.md#session-control-presentation-phase-2a2b) now owns both selectors and all three actions. The shell shrank from 18,393 to 18,335 lines (−58). Removed `getSessionSelects`, `chooseSession`, `initSessionControls`, both native selects, duplicate option rendering, rollback, change dispatch, action bindings, the legacy presentation subscription and both generic registrations including the `onChoose` extension. Search builds its own destination options. Save recovery remains independent.
 
-Phase 2B should move the temporary menu ports, modal close callback, document lifecycle and interaction wiring into typed composition alongside keyboard and history coordination. Keep the manager and feature contracts intact. Rapid Back before the first solve-detail focus frame can still leave focus on the body, as at the accepted checkpoint.
+At this checkpoint the menu ports, modal close callback, document lifecycle and interaction wiring remained in the shell for Phase 2B. Keep the manager and feature contracts intact. Rapid Back before the first solve-detail focus frame can still leave focus on the body, as at the accepted checkpoint.
 
 Built Chromium comparisons against archived `5247b12` used disposable data, default and OLED at 1440×900, 390×844, 568×320 and 844×390. Trigger and list geometry, scroll retention, sampled opening and closing motion, hit targets, timer protection and restoration matched. Very long wrapped text can exceed the option highlight in both builds. Synchronous mounting brings the Svelte runtime into the initial entry (about 21 kB more gzip). The Vite size warning remains.
 
@@ -96,7 +145,7 @@ The local Node 24.15.0 gate passed with 29 regular Node tests, 191 beta Node tes
 
 ## Phase 2A.2b.1 startup stabilization
 
-Local correction awaiting targeted reassessment and manual acceptance. Empty hosts lost the size formerly supplied by static buttons, raising the desktop filter by 30 px and collapsing the mobile trigger. Separately, the deployed `f722b84` already showed Trend and Stats over Timer until storage and panel initialization finished. [Startup presentation](ARCHITECTURE.md#startup-presentation-phase-2a2b1) now reserves the dimensions and selects Timer declaratively. Releasing the initial input restrictions adds three lines to `js/app.js` (18,335 → 18,338, still 55 below `5247b12`). Move this handoff with application composition in Phase 2B.
+Targeted reassessment and manual acceptance completed. Deployed with PR #6 at `b6b7036` after verification of `e4eb47c`. Physical iPhone Safari and installed Home Screen startup remain unconfirmed. Empty hosts lost the size formerly supplied by static buttons, raising the desktop filter by 30 px and collapsing the mobile trigger. Separately, the deployed `f722b84` already showed Trend and Stats over Timer until storage and panel initialization finished. [Startup presentation](ARCHITECTURE.md#startup-presentation-phase-2a2b1) now reserves the dimensions and selects Timer declaratively. Releasing the initial input restrictions adds three lines to `js/app.js` (18,335 → 18,338, still 55 below `5247b12`). Move this handoff with application composition in Phase 2B.
 
 The Node 24.15.0 gate passed with 29 regular Node tests, 191 beta Node tests, 65 Vitest cases, 111 Playwright runs and zero strict check errors or warnings. The three built [startup tests](e2e/startup.spec.ts) failed on the previous candidate. They hold module delivery or IndexedDB open completion, check host dimensions and panel visibility, resize during startup and verify navigation, timing and session identity through reload. Separate disposable Chromium checks covered offline startup and storage failure. Initialized geometry matched at 1440×900, 390×844, 393×852, 568×320 and 844×390, plus narrow fine-pointer and wide coarse-pointer windows.
 
@@ -104,7 +153,7 @@ At 393×852 on loopback with 4× Chromium CPU slowdown (five fresh contexts per 
 
 ## Remaining boundaries and risks
 
-- `js/app.js` owns keyboard routing, much of history and focus, menus, panel layout, theme application, settings, timer UI, hardware orchestration, session integration and shell effects, graphs and battles. Shared confirm and solve details remain in `js/modal.js`.
+- `js/app.js` owns keyboard routing, much of history and focus, menu wiring, panel layout, theme application, settings, timer UI, hardware orchestration, session integration and shell effects, graphs and battles. Shared confirm and solve details remain in `js/modal.js`.
 - Legacy JS is not generally type checked. The settings scope model covers the scope map. Solve and session read models cover the trainer's needs. Full settings, solve, session, worker and backup schemas remain incremental work. The legacy Node suite still uses VM extraction outside migrated areas.
 - `js/scramble.js` owns the queue and worker integration. Classic worker configs must match the registry. Regenerating case data or changing vendored algorithms needs the exhaustive state tests. No timer ticks pass through Svelte.
 - Raw csTimer rows load at startup for synchronous case validation. Large grids keep controls accessible while deferring SVGs. Stats cancellation prevents stale publication, but an IndexedDB cursor already running can finish. Selection storage and session metadata use separate stores and can succeed independently.
@@ -117,7 +166,7 @@ At 393×852 on loopback with 4× Chromium CPU slowdown (five fresh contexts per 
 
 Each migration must reduce the responsibilities of `js/app.js`. Typed features own their behavior, state and lifecycle. The application composition layer connects them through explicit dependencies.
 
-1. Prioritize Phase 2B before broader feature migrations. After Phase 2A.2b, plan independently verifiable slices for typed application composition, interaction coordination, modal and history ownership, focus restoration and keyboard routing. Move trainer port wiring out of the shell as these become available. Test stacked dialogs, typing mode, active inspection and mobile Back. Keep the timer engine authoritative and isolate high-frequency timing paths.
+1. Prioritize Phase 2B before broader feature migrations. Use the provisional ownership map above to assess each slice independently. Move trainer port wiring out of the shell as these become available. Test stacked dialogs, typing mode, active inspection and mobile Back. Keep the timer engine authoritative and isolate high-frequency timing paths.
 2. Move settings, timer presentation, session management and statistics panels to feature-owned Svelte views in small complete slices. Subscribe only to the changes each view needs. Keep the high-frequency display and timing engine isolated. Preserve selected-session and filtered-stat semantics, graph virtualization and deferred panels.
 3. Remove each superseded renderer and its event handlers immediately. Replace the associated source-extraction tests with API and browser tests. Retire `js/app.js` when the last integration is moved.
 

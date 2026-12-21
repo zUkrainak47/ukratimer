@@ -683,7 +683,7 @@ export function armModalGhostClickGuard(point = null) {
 
 let canInteract = () => true;
 
-export function initModal(allowed, closeCustomSelectMenus) {
+export function initModal(allowed, closeCompetingMenus) {
     canInteract = allowed;
     _overlay = document.getElementById('modal-overlay');
     _secondaryLayer = document.getElementById('modal-secondary-layer');
@@ -898,7 +898,7 @@ export function initModal(allowed, closeCustomSelectMenus) {
             if (buttonEl.disabled) return;
 
             const shouldOpen = !menuEl?.classList.contains('open');
-            closeCustomSelectMenus();
+            closeCompetingMenus();
             setMoveSessionMenuState(menuEl, buttonEl, shouldOpen);
         });
     });
