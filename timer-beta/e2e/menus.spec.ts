@@ -75,6 +75,48 @@ test.describe('coarse puzzle selection', () => {
     await expect(page.locator('#scramble-text:not(.loading)')).toHaveText(/^[RUF2'\s]+$/);
   });
 
+  test('a cancelled hold expires puzzle intent even when the write completes after release', async ({
+    app: page,
+  }) => {
+    const trigger = page.locator('#btn-scramble-type-mobile');
+    const text = page.locator('#scramble-text');
+    const previous = await text.innerText();
+    await delayPuzzleWrite(page);
+    await trigger.tap();
+    await page.locator('#scramble-type-menu-mobile [data-scramble-type="222"]').tap();
+    await expect(page.locator('body')).toHaveAttribute('data-saved-puzzle', '222');
+    await page.keyboard.down('Space');
+    await expect(page.locator('#timer-display')).toHaveAttribute('data-timer-state', 'ready');
+    await page.keyboard.press('Escape');
+    await page.keyboard.up('Space');
+    await expect(page.locator('#timer-display')).toHaveAttribute('data-timer-state', 'idle');
+    await page.evaluate(() => window.dispatchEvent(new Event('deliver-save')));
+    // Wait for the manager's compensating write before reloading the session.
+    await expect
+      .poll(() =>
+        page.evaluate(
+          () =>
+            new Promise<string>((resolve, reject) => {
+              const open = indexedDB.open('UkraTimerDB');
+              open.onerror = () => reject(open.error);
+              open.onsuccess = () => {
+                const read = open.result.transaction('sessions').objectStore('sessions').getAll();
+                read.onsuccess = () => resolve(read.result[0].scrambleType);
+                read.onerror = () => reject(read.error);
+                open.result.close();
+              };
+            }),
+        ),
+      )
+      .toBe('333');
+    await expect(text).toHaveText(previous);
+    await expect(trigger).toHaveText('3x3x3');
+    await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    await page.reload();
+    await ready(page);
+    await expect(trigger).toHaveText('3x3x3');
+  });
+
   for (const action of ['dismiss', 'open session', 'reopen', 'keep open']) {
     test('delayed 2x2 save after ' + action, async ({ app: page }) => {
       const trigger = page.locator('#btn-scramble-type-mobile');
@@ -223,6 +265,90 @@ test('Stats mirrors option state and dispatches one change before focusing custo
 
 test.describe('short landscape puzzle list', () => {
   test.use({ viewport: { width: 568, height: 320 }, hasTouch: true, isMobile: true });
+  for (const action of ['timer hold', 'trigger']) {
+    test('scrolled puzzle list keeps its geometry while closing by ' + action, async ({ app: page }) => {
+      const trigger = page.locator('#btn-scramble-type-mobile');
+      const menu = page.locator('#scramble-type-menu-mobile');
+      const dropdown = menu.locator('.scramble-type-dropdown');
+      const subset = menu.locator('.scramble-type-subset-dropdown');
+      const timer = page.locator('#timer-display');
+      await trigger.tap();
+      await expect(dropdown).toHaveCSS('opacity', '1');
+      await expect(subset).toHaveCSS('opacity', '1');
+
+      // Observe the actual CSS transitions in the closing task. A driver round
+      // trip can miss the whole fade, especially on a busy test worker.
+      const samples = await dropdown.evaluateHandle((el) => {
+        const list = el.querySelector('.scramble-type-dropdown-main .scramble-type-dropdown-scroll')!;
+        list.scrollTop = list.scrollHeight;
+        function sample() {
+          const { bottom, x, y } = el.getBoundingClientRect();
+          return {
+            height: el.clientHeight,
+            bottom,
+            scroll: list.scrollTop,
+            opacity: Number(getComputedStyle(el).opacity),
+            hit: el.contains(document.elementFromPoint(x + 16, y + 16)),
+          };
+        }
+        const frames = [sample()];
+        const menu = el.parentElement!;
+        const observer = new MutationObserver(() => {
+          if (menu.classList.contains('open')) return;
+          observer.disconnect();
+          for (const animation of el.getAnimations()) {
+            if (animation instanceof CSSTransition)
+              animation.currentTime = Number(animation.effect!.getTiming().duration) / 2;
+          }
+          frames.push(sample());
+        });
+        observer.observe(menu, { attributes: true, attributeFilter: ['class'] });
+        return frames;
+      });
+
+      if (action === 'timer hold') {
+        // The subset covers the digits. Press the exposed left side of the timer panel.
+        const { x, y, height } = (await page.locator('#center-panel').boundingBox())!;
+        const touch = await page.context().newCDPSession(page);
+        await touch.send('Input.dispatchTouchEvent', {
+          type: 'touchStart',
+          touchPoints: [{ x: x + 24, y: y + height / 2 }],
+        });
+        await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+        await expect(timer).toHaveAttribute('data-timer-state', 'ready');
+        await touch.send('Input.dispatchTouchEvent', { type: 'touchCancel', touchPoints: [] });
+        await touch.detach();
+      } else {
+        await trigger.tap();
+      }
+
+      const [open, closing] = await samples.jsonValue();
+      expect(open.scroll).toBeGreaterThan(0);
+      expect(open.hit).toBe(true);
+      expect(closing.opacity).toBeGreaterThan(0);
+      expect(closing.opacity).toBeLessThan(1);
+      expect(closing.hit).toBe(false);
+      expect(closing.height).toBe(open.height);
+      expect(closing.scroll).toBe(open.scroll);
+      expect(closing.bottom).toBeLessThan(open.bottom);
+      expect(closing.bottom).toBeGreaterThanOrEqual(open.bottom - 4);
+      await expect(trigger).toHaveAttribute('aria-expanded', 'false');
+      await expect(dropdown).toBeHidden();
+      await expect(subset).toBeHidden();
+      await expect(timer).toHaveAttribute('data-timer-state', 'idle');
+
+      if (action === 'trigger') {
+        await page.setViewportSize({ width: 390, height: 844 });
+        await trigger.tap();
+        await expect(dropdown).toHaveCSS('opacity', '1');
+        await expect(dropdown).toHaveCSS('height', '360px');
+        await expect(dropdown).toBeInViewport({ ratio: 1 });
+        await expect(subset).toBeInViewport({ ratio: 1 });
+        await expect(menu.locator('.scramble-type-puzzle-option.active')).toBeInViewport({ ratio: 1 });
+      }
+    });
+  }
+
   test('touch scrolling leaves the subset usable and does not start the timer', async ({
     app: page,
   }) => {

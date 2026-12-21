@@ -140,6 +140,71 @@ test('visible panels keep timer focus and history through attempts to open detai
   await expect(page.locator('#modal-overlay')).toBeHidden();
 });
 
+test('visible dynamic controls block focus and activation while copy and graph tools work', async ({
+  app: page,
+}) => {
+  await settings(page, { backgroundSpacebarEnabled: true });
+  await start(page);
+  const scramble = await page.locator('#scramble-text').innerText();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator.clipboard, 'writeText', {
+      value: async (text: string) => {
+        document.body.dataset.copied = text;
+      },
+    });
+    const button = document.createElement('button');
+    button.id = 'late-control';
+    button.style.cssText = 'position:fixed;top:10px;left:10px;z-index:99999';
+    button.textContent = 'Late';
+    for (const event of ['pointerdown', 'pointerup', 'click']) {
+      button.addEventListener(event, () => {
+        button.dataset[event] = 'received';
+      });
+    }
+    document.body.append(button);
+    button.focus();
+  });
+  const button = page.locator('#late-control');
+  await expect(button).not.toBeFocused();
+  await button.click();
+  await expect(button).toHaveAttribute('data-pointerup', 'received');
+  await expect(button).not.toHaveAttribute('data-pointerdown', 'received');
+  await expect(button).not.toHaveAttribute('data-click', 'received');
+  await page.locator('#scramble-text').click();
+  await expect(page.locator('body')).toHaveAttribute('data-copied', scramble);
+  await page.locator('#btn-graph-tools').click();
+  for (const action of ['zoom-x-in', 'pan-left']) {
+    const control = page.locator('#graph-controls [data-action="' + action + '"]');
+    await control.evaluate((el) =>
+      el.addEventListener('pointerdown', (e) => {
+        if (e.defaultPrevented) el.setAttribute('data-pressed', 'true');
+      }),
+    );
+    await control.click();
+    await expect(control).toHaveAttribute('data-pressed', 'true');
+  }
+  await state(page, 'running');
+  // Tab cannot move focus but still reaches the timer as an ordinary stop key.
+  await page.keyboard.press('Tab');
+  await state(page, 'stopped');
+  await expect(page.locator('body')).toBeFocused();
+  await button.click();
+  await expect(button).toHaveAttribute('data-click', 'received');
+});
+
+test('the camera panel still passes touch stops to the relocated timer', async ({ app: page }) => {
+  await page.addInitScript(() => {
+    navigator.mediaDevices.getUserMedia = () => new Promise<MediaStream>(() => {});
+  });
+  await settings(page, { cameraBackgroundEnabled: true });
+  const display = page.locator('#cube-camera-timer-slot #timer-display');
+  await expect(display).toBeVisible();
+  await start(page);
+  await display.dispatchEvent('pointerdown', { pointerType: 'touch', pointerId: 1 });
+  await state(page, 'stopped');
+  await expect.poll(() => saved(page)).toHaveLength(1);
+});
+
 test('Back intentionally stops a running solve once', async ({ app: page }) => {
   await settings(page);
   await start(page);
@@ -202,23 +267,30 @@ test('inspection owns search, focus and bulk actions through cancellation, ready
 
 test('typing inspection passes the first digit through to manual entry', async ({ app: page }) => {
   await settings(page, { timeEntryMode: 'typing', inspectionTime: 'a' });
+  const scramble = await page.locator('#scramble-text').innerText();
   await page.keyboard.press('Space');
   await state(page, 'inspecting');
   await page.locator('#btn-edit-scramble').click();
   await page.keyboard.type('1234');
+  await state(page, 'stopped');
+  expect(await saved(page)).toEqual([]);
   await expect(page.locator('#manual-time-hidden-input')).toHaveValue('1234');
   await page.keyboard.press('Enter');
   await expect
     .poll(() => saved(page))
-    .toEqual([expect.objectContaining({ time: 12340, isManual: true })]);
+    .toEqual([expect.objectContaining({ time: 12340, isManual: true, scramble, penalty: null })]);
 });
+
+async function setPhases(page: Page, count: number) {
+  await page.locator('#btn-settings').click();
+  await page.locator('#setting-multi-phase-count').selectOption(String(count));
+  await page.locator('#settings-close').click();
+  await expect(page.locator('#settings-overlay')).toBeHidden();
+}
 
 test('only intentional input splits a multiphase solve with visible controls', async ({ app: page }) => {
   await settings(page, { backgroundSpacebarEnabled: true });
-  await page.locator('#btn-settings').click();
-  await page.locator('#setting-multi-phase-count').selectOption('2');
-  await page.locator('#settings-close').click();
-  await expect(page.locator('#settings-overlay')).toBeHidden();
+  await setPhases(page, 2);
   await start(page);
   await page.locator('#btn-edit-scramble').click();
   await page.keyboard.press('Space');
@@ -229,6 +301,27 @@ test('only intentional input splits a multiphase solve with visible controls', a
     .poll(() => saved(page))
     .toEqual([
       expect.objectContaining({ phaseCount: 2, phaseSplits: [expect.any(Number), expect.any(Number)] }),
+    ]);
+});
+
+test('DNF finishes a multiphase solve early and retains its recorded splits', async ({ app: page }) => {
+  await setPhases(page, 3);
+  const scramble = await page.locator('#scramble-text').innerText();
+  await start(page);
+  await page.keyboard.press('Space');
+  await state(page, 'running');
+  await page.waitForTimeout(200); // The next split must clear double-click prevention.
+  await page.keyboard.press('Delete');
+  await state(page, 'stopped');
+  await expect
+    .poll(() => saved(page))
+    .toEqual([
+      expect.objectContaining({
+        scramble,
+        penalty: 'DNF',
+        phaseCount: 3,
+        phaseSplits: [expect.any(Number), expect.any(Number)],
+      }),
     ]);
 });
 
@@ -248,6 +341,7 @@ async function visibility(option: Locator) {
 for (const [width, height] of [
   [1440, 900],
   [390, 844],
+  [393, 852],
   [568, 320],
   [844, 390],
 ]) {
@@ -276,13 +370,37 @@ for (const [width, height] of [
           for (const option of options)
             await expect.poll(() => visibility(option)).toMatchObject({ opacity: 1, hit: true });
           await options[0].focus();
+          // Freeze the actual fade before the driver can miss it under load.
+          await page.evaluate(() => {
+            const observer = new MutationObserver(() => {
+              if (!document.body.classList.contains('solving')) return;
+              observer.disconnect();
+              for (const animation of document.getAnimations()) {
+                if (animation instanceof CSSTransition && animation.transitionProperty === 'opacity') {
+                  animation.pause();
+                  animation.currentTime = Number(animation.effect!.getTiming().duration) / 2;
+                }
+              }
+            });
+            observer.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+          });
           await page.keyboard.down('Space');
           await state(page, 'ready');
           const inertMenus = page.locator(
             '#session-select-menu[inert], #mobile-session-select-menu[inert]',
           );
           await expect(inertMenus).toHaveCount(2);
-          for (const option of options) expect((await visibility(option)).hit).toBe(false);
+          for (const option of options) {
+            const { hit, opacity } = await visibility(option);
+            expect(hit).toBe(false);
+            expect(opacity).toBeGreaterThan(0);
+            expect(opacity).toBeLessThan(1);
+          }
+          await page.evaluate(() => {
+            for (const animation of document.getAnimations())
+              if (animation instanceof CSSTransition && animation.transitionProperty === 'opacity')
+                animation.play();
+          });
           await page.keyboard.up('Space');
           await state(page, 'running');
           await expect
@@ -527,6 +645,18 @@ function cancelHold(retry: Element | null) {
 
 test.describe('mobile puzzle recovery', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
+  test('the inspection cancel button exits without starting a hold or recording a solve', async ({
+    app: page,
+  }) => {
+    await settings(page, { inspectionTime: 'a' });
+    await page.locator('#timer-display').tap();
+    await state(page, 'inspecting');
+    await page.locator('#inspection-cancel-btn').tap();
+    await state(page, 'idle');
+    await expect(page.locator('#inspection-cancel-wrap')).toBeHidden();
+    expect(await saved(page)).toEqual([]);
+  });
+
   test('two cancelled holds during a puzzle draw ignore late success and failure', async ({
     app: page,
   }) => {
@@ -551,6 +681,61 @@ test.describe('mobile puzzle recovery', () => {
     await expect(page.locator('#btn-prev-scramble')).toBeDisabled();
     expect(await saved(page)).toEqual([]);
   });
+});
+
+test('a late draw cannot dismiss the next timer or Rename, or replace a manual Previous', async ({
+  app: page,
+}) => {
+  const { draws, reply, text } = await controlDraws(page, seeded);
+  await page.locator('#btn-edit-scramble').click();
+  await page.locator('#scramble-input').fill(fresh);
+  await page.locator('#scramble-input').press('Enter');
+  await page.locator('#btn-next-scramble').click();
+  await draws(2);
+  await reply(2, seeded);
+  await expect(text).toHaveText(seeded);
+  await page.locator('#btn-prev-scramble').click();
+  await expect(text).toHaveText(fresh);
+  const marker = () => page.evaluate(() => history.state?.isBackIntercepted === true);
+  await start(page);
+  await page.keyboard.press('Space');
+  await state(page, 'stopped');
+  await expect.poll(marker).toBe(false);
+  await expect(text).toHaveText('Generating...');
+  await draws(3);
+  await page.waitForTimeout(200); // The engine rejects new starts for 200 ms after a stop.
+  await start(page);
+  await reply(3, stale);
+  await expect(text).toHaveText(fresh);
+  expect(await marker()).toBe(true);
+  await page.goBack();
+  await state(page, 'stopped');
+  await draws(4);
+  await page.locator('#btn-rename-session').click();
+  await page.locator('#prompt-input').fill('Still here');
+  await reply(4, seeded);
+  await expect(text).toHaveText(seeded);
+  expect(await marker()).toBe(true);
+  await expect(page.locator('#prompt-input')).toBeFocused();
+  await page.goBack();
+  await expect(page.locator('#prompt-input')).toBeHidden();
+  const manual = expect.objectContaining({
+    scramble: fresh,
+    scrambleType: '333',
+    isManual: true,
+    penalty: null,
+  });
+  await expect.poll(() => saved(page)).toEqual([manual, manual]);
+  await start(page);
+  await page.keyboard.press('Space');
+  await state(page, 'stopped');
+  await expect
+    .poll(() => saved(page))
+    .toEqual([
+      manual,
+      manual,
+      expect.objectContaining({ scramble: seeded, scrambleType: '333', isManual: false }),
+    ]);
 });
 
 for (const action of ['hold', 'inspection', 'second solve']) {
@@ -640,6 +825,28 @@ for (const scenario of ['before loading', 'after loading', 'failed recovery']) {
     expect(await saved(page)).toEqual([]);
   });
 }
+
+test('a visible generation Retry cannot activate or take focus during a run', async ({ app: page }) => {
+  const { draws, reply, text } = await controlDraws(page, null);
+  await reply(1, null);
+  const retry = text.getByRole('button', { name: 'Retry' });
+  await expect(retry).toBeEnabled();
+  await start(page);
+  await retry.evaluate((el) =>
+    el.addEventListener('click', () => el.setAttribute('data-activated', 'true')),
+  );
+  await retry.click();
+  await expect(retry).not.toBeFocused();
+  await expect(retry).not.toHaveAttribute('data-activated', 'true');
+  await draws(1);
+  await state(page, 'running');
+  await page.keyboard.press('Space');
+  await state(page, 'stopped');
+  await expect.poll(() => saved(page)).toEqual([expect.objectContaining({ scramble: '' })]);
+  await draws(2);
+  await reply(2, fresh);
+  await expect(text).toHaveText(fresh);
+});
 
 test('interrupted initial acquisition resumes even when the stale reply arrives during ready', async ({
   app: page,

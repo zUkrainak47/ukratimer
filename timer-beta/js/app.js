@@ -1,4 +1,6 @@
-import { allowsAppInteraction, createInteractionPolicy } from '../src/app/interactions.ts';
+import { createInteractionPolicy } from '../src/app/interactions.ts';
+import { createTimerGuards } from '../src/app/timerGuards.ts';
+import { createTimerInteractions, isInspectionState } from '../src/app/timerInteractions.ts';
 import { browserUpdates } from '../src/app/updates.ts';
 import { createTrainerDialog } from '../src/features/trainers/dialog.ts';
 import { createMenus } from '../src/app/menus.ts';
@@ -806,6 +808,7 @@ function showBuildPanel() {
 
 window.addEventListener('pagehide', (event) => {
     if (event.persisted) return;
+    timerInteractions.dispose();
     disposeSessionControls?.();
     menus.dispose();
     puzzleMenus.dispose();
@@ -4724,7 +4727,6 @@ function syncPersistentManualEntryMode() {
     }
 }
 
-let runningScramble;
 function readScrambleContext() {
     return {
         text: currentScramble,
@@ -6515,7 +6517,7 @@ async function init() {
     const initialScramble = getCurrentScramble();
     if (initialScramble) foreground.replace(initialScramble);
     else void foreground.draw();
-    initInteractionGuards();
+    if (!timerInteractions.installGuards()) return;
     initModal(canUseAppControls, menus.closeAll);
     setModalRetryHandler(createSolveRetry({
         foreground,
@@ -6562,11 +6564,10 @@ async function init() {
     initBattleControls();
 
     // Wire events
-    timer.on('stopped', onSolveComplete);
-    timer.on('started', onTimerStarted);
+    timerInteractions.listen(timer);
+    timer.on('started', () => renderPhaseSplitDisplay([], { phaseCount: getConfiguredPhaseCount() }));
     timer.on('started', closeDailyStreakMobilePopup);
     timer.on('phaseSplit', onTimerPhaseSplit);
-    timer.on('stateChange', onTimerStateChange);
     timer.on('displayChange', onTimerDisplayChange);
     timer.on('inspectionAlert', onInspectionAlert);
     timer.on('typingInspectionDone', () => {
@@ -9338,7 +9339,7 @@ function handleBluetoothTimerEvent(event) {
 }
 
 // ──── Timer Events ────
-async function onSolveComplete(elapsed, penalty = null, phaseInfo = {}) {
+async function onSolveComplete(elapsed, penalty, phaseInfo, scramble) {
     const finalPhaseSplits = Array.isArray(phaseInfo?.phaseSplits) ? phaseInfo.phaseSplits : [];
     if (finalPhaseSplits.length > 1) {
         renderPhaseSplitDisplay(finalPhaseSplits);
@@ -9348,29 +9349,16 @@ async function onSolveComplete(elapsed, penalty = null, phaseInfo = {}) {
     // never dismiss a later solve or a dialog opened after this stop.
     if (!hasBlockingOverlayOpen() && !isSettingsPanelBlocking()) backToDismiss();
     await commitSolve(elapsed, penalty, {
-        scramble: runningScramble,
+        scramble,
         phaseSplits: finalPhaseSplits,
         phaseCount: phaseInfo?.phaseCount || 1,
     });
-}
-
-function onTimerStarted() {
-    if (!suspendedDialogs.length) pushHistoryState();
-    renderPhaseSplitDisplay([], { phaseCount: getConfiguredPhaseCount() });
-    // Info hidden via onTimerStateChange
 }
 
 function onTimerPhaseSplit({ phaseCount = 1, splits = [] } = {}) {
     if (phaseCount < 2) return;
     renderPhaseSplitDisplay(splits, { phaseCount });
     playPhaseSplitSound();
-}
-
-function isInspectionState(state) {
-    return state === 'inspection-primed'
-        || state === 'inspecting'
-        || state === 'inspection-holding'
-        || state === 'inspection-ready';
 }
 
 function clearInspectionAlert() {
@@ -9502,93 +9490,28 @@ function onInspectionAlert(seconds) {
     }
 }
 
-// Keep controls as hit targets while visible. Making a panel inert would turn a
-// tap on a disabled action into a press on the timer/background underneath it.
-const appControlSelector = [
-    'button', 'input', 'textarea', 'select', 'a', '[role="button"]', '[data-no-timer-start]',
-    '.panel', '.modal-overlay', '.settings-overlay', '#timer-info', '#mobile-panel-tabs',
-    '.custom-select-menu', '.scramble-type-menu', '.floating-move-session-dropdown',
-].join(', ');
+const timerInteractions = createTimerInteractions({
+    policy: interactions,
+    guards: createTimerGuards(canUseAppControls, () => timer.cancelInspection()),
+    foreground,
+    cancelSelection: () => sessions.cancelSelection(),
+    expirePuzzle: () => { ++sessionPuzzleRequestId; },
+    trainer: () => trainerDialog,
+    hardware: () => isHardwareTimeEntryMode(getSelectedTimeEntryMode()),
+    readScramble: readScrambleContext,
+    pushHistoryState,
+    complete: onSolveComplete,
+    prepareDisplay: prepareTimerDisplay,
+    mobile: () => mobileViewportQuery.matches,
+    hideUIWhileSolving: () => settings.get('hideUIWhileSolving'),
+    refreshDisplay: refreshTimerDisplay,
+});
 
-let timerMenus;
-function initInteractionGuards() {
-    timerMenus = document.querySelectorAll('.custom-select-menu, .scramble-type-menu');
-    const guard = (event) => {
-        if (canUseAppControls()) return;
-        const target = event.target;
-        if (!(target instanceof Element) || target.closest('#inspection-cancel-wrap')) return;
-        // The camera layout can move the actual timer inside a panel.
-        if (target.closest('#timer-display-wrapper') && !target.closest('button, input')) return;
-        if (!target.closest(appControlSelector)) return;
-        if (event.type === 'focusin') {
-            if (target instanceof HTMLElement) target.blur();
-            return;
-        }
-        // A queued reload still needs to report the update guard's refusal.
-        if (event.type === 'click' && target.closest('#changelog-build .reload, .sw-update-toast-reload')) return;
-        if (!document.body.classList.contains('solving') && !target.closest('.modal-overlay')
-            && target.closest('#scramble-text:not(.loading):not(:has(button)), #btn-copy-scramble, #graph-controls [data-action], #btn-graph-tools')) {
-            if (event.type === 'pointerdown') event.preventDefault();
-            return;
-        }
-        // Leave scrolling, hover and pointer release alone. Block activation
-        // before dynamic table/menu handlers, default focus or timer dispatch.
-        if (event.type === 'click' || target.closest('button, input, textarea, select, a, [tabindex]')) {
-            event.preventDefault();
-        }
-        event.stopImmediatePropagation();
-    };
-    document.addEventListener('pointerdown', guard, true);
-    document.addEventListener('click', guard, true);
-    document.addEventListener('focusin', guard, true);
-    window.addEventListener('keydown', (event) => {
-        if (canUseAppControls()) return;
-        if (event.key === 'Tab') event.preventDefault();
-        // Only hardware can start behind an existing blocking dialog. Keep
-        // its shortcuts (including Enter-to-confirm) suspended until stop.
-        if (suspendedDialogs.length) {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            if (event.key === 'Escape') timer.cancelInspection();
-        }
-    }, true);
-}
-
-let suspendedDialogs = [];
-function takeTimerInput() {
-    sessions.cancelSelection();
-    interactions.invalidate();
-    ++sessionPuzzleRequestId;
-    if (!trainerDialog?.isOpen()) trainerDialog?.dispose();
-    if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
-        document.activeElement.blur();
-    }
-    if (isHardwareTimeEntryMode(getSelectedTimeEntryMode())) {
-        suspendedDialogs = Array.from(document.querySelectorAll('.modal-overlay.active:not([inert]), .settings-overlay.active:not([inert])'));
-        for (const dialog of suspendedDialogs) dialog.inert = true;
-    }
-    foreground.interrupt();
-}
-
-function onTimerStateChange(state, previous) {
-    const active = !allowsAppInteraction(state);
-    if (active && allowsAppInteraction(previous)) takeTimerInput();
-    if (!active && !allowsAppInteraction(previous)) {
-        for (const dialog of suspendedDialogs) dialog.inert = false;
-        suspendedDialogs = [];
-        const completed = previous === TimerState.RUNNING && state === TimerState.STOPPED;
-        foreground.release(completed ? 'completed' : 'cancelled');
-    }
-    if (state === TimerState.RUNNING && previous !== state) runningScramble = readScrambleContext();
+function prepareTimerDisplay(state, active, shouldFocusTimer) {
     syncInspectionSpeechUnlockPromptVisibility();
     syncInspectionCancelControl(state);
     syncServiceWorkerUpdateToastState();
     void battleManager.handleTimerStateChange(state);
-
-    const infoEl = document.getElementById('timer-info');
-    const deltaEl = document.getElementById('timer-delta');
-    const timerDisplayWrapper = document.getElementById('timer-display-wrapper');
-    const shouldFocusTimer = state === 'running' || state === 'ready' || isInspectionState(state);
 
     if (mobileViewportQuery.matches && active) {
         lockMobileScrambleLayoutFreeze();
@@ -9612,16 +9535,12 @@ function onTimerStateChange(state, previous) {
     } else {
         quickActionsState.swipeVisibilityOverride = false;
     }
+}
 
-    // Toggle solving class for focus mode
-    const hideUIWhileSolving = settings.get('hideUIWhileSolving');
-    const actualShouldHideUI = mobileViewportQuery.matches ? shouldFocusTimer : (shouldFocusTimer && hideUIWhileSolving);
-    if (document.body.classList.contains('solving') !== actualShouldHideUI) {
-        document.body.classList.toggle('solving', actualShouldHideUI);
-        for (const menu of timerMenus) {
-            menu.inert = actualShouldHideUI;
-        }
-    }
+function refreshTimerDisplay(state, active, shouldFocusTimer) {
+    const infoEl = document.getElementById('timer-info');
+    const deltaEl = document.getElementById('timer-delta');
+    const timerDisplayWrapper = document.getElementById('timer-display-wrapper');
 
     if (timerDisplayWrapper) scheduleViewportLayoutSync();
 
@@ -9641,7 +9560,7 @@ function onTimerStateChange(state, previous) {
 
     // Hide delta when timer is ready, running, or in inspection
     if (deltaEl) {
-        if (state === 'running' || state === 'ready' || isInspectionState(state)) {
+        if (shouldFocusTimer) {
             const shouldReserveDeltaSpace = Boolean(settings.get('showDelta')) || deltaEl.classList.contains('visible');
             deltaEl.classList.remove('visible');
             timerDisplayWrapper?.classList.remove('delta-visible');
@@ -9650,8 +9569,6 @@ function onTimerStateChange(state, previous) {
             updateDelta(sessionManager.getFilteredSolves());
         }
     }
-
-
 }
 
 function didSetNewBest(previousBest, currentBest) {

@@ -34,10 +34,10 @@ export function createPuzzleMenus(ports: PuzzlePorts) {
   function close() {
     selection.invalidate();
     for (const menu of menus) {
+      // Keep the measured height through the fade. Opening recalculates it.
       menu.root.classList.remove('open', 'dropdown-up');
       menu.hideSubset();
       menu.trigger.setAttribute('aria-expanded', 'false');
-      menu.dropdown.style.removeProperty('--scramble-type-dropdown-max-height');
     }
   }
 

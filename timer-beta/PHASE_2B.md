@@ -76,7 +76,7 @@ Each migrated owner installs its listeners at the required point, releases its o
 
 ### 2B.2b — Timer interaction coordination and input protection
 
-**Extra High effort. Separate checkpoint.** Use the [active-solve contract](ARCHITECTURE.md#active-solve-interaction-safety-phase-2a2a1). Keep [the existing policy](src/app/interactions.ts) and the engine's previous/current state notification. Retire `initInteractionGuards`, `takeTimerInput`, suspended-dialog state and the coordination portions of `onTimerStateChange`. Leave timer display, alerts, hardware packets and feature-specific layout effects with their owners.
+**Extra High effort. Separate checkpoint.** The [timer coordinator and guards](ARCHITECTURE.md#timer-interaction-coordination-phase-2b2b) now use [the existing policy](src/app/interactions.ts) and the engine's previous/current notification. The shell retains feature-specific work in two synchronous steps around the visibility change. The coordinator subscribes at the existing wiring point and consumes the snapshot on the separate stopped event. See the roadmap for assessment status.
 
 | Transition or operation | Required consequence |
 | --- | --- |
@@ -87,7 +87,7 @@ Each migrated owner installs its listeners at the required point, releases its o
 | Cancellation, including inspection returning to stopped | Signal `release('cancelled')` once. The foreground owner checks puzzle and battle eligibility, recovers required draws and discards optional Next. |
 | Running → stopped | The state change precedes the stopped event. Signal `release('completed')` and leave advancement to solve commitment. Release the timer's marker synchronously before awaiting generation or upload, respecting suspended dialogs. |
 
-**Evidence** — Extend [policy tests](src/app/interactions.test.ts) with transition tests. Retain the foreground checks above, [hit testing](e2e/interactions.spec.ts) and [delayed sessions and hardware](e2e/session.spec.ts). Check ordering across inspection, cancellation, hardware notifications, a second solve and a slow upload. Replace source extraction when its implementation moves.
+**Evidence** — Use the [policy](src/app/interactions.test.ts), [transition](src/app/timerInteractions.test.ts) and [guard](src/app/timerGuards.test.ts) tests. Retain the foreground checks above, [hit testing and Space fades](e2e/interactions.spec.ts), [touch and trigger dismissal of scrolled puzzle lists](e2e/menus.spec.ts) and [delayed sessions and hardware](e2e/session.spec.ts). Check ordering across inspection, cancellation, hardware notifications, a second solve and a slow upload. Replace source extraction when its implementation moves.
 
 ### 2B.3 — Browser history and overlay coordination
 
